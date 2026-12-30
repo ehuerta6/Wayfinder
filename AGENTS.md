@@ -4,14 +4,18 @@ Wayfinder is a Spotify Desktop extension. Read the affected flow in docs/guide.m
 
 ## Pick the workflow
 
-- For a bug, reproduce the failure first, then add the smallest regression test that would catch it. Use emiStack's global `debug-with-evidence` when available.
-- For ranking, sequencing or audio scoring use [wayfinder-quality](.agents/skills/wayfinder-quality/SKILL.md).
-- For implementation and review use [verify-wayfinder](.agents/skills/verify-wayfinder/SKILL.md) for the affected journeys. Global emiStack skills `verify-change` and `review-pr` can call this workflow. Local instructions work independently.
+Use the project copies in [.agents/skills](.agents/skills). Open only the relevant SKILL.md. If a global skill has the same name, follow the local copy and these project rules.
+
+- Use [github-flow](.agents/skills/github-flow/SKILL.md) and the [GitHub rules](.agents/rules/github.md) for branches, commits and PRs. Use [review-pr](.agents/skills/review-pr/SKILL.md) to check the exact PR head against its requirements.
+- Start a scoped issue with [implement-issue](.agents/skills/implement-issue/SKILL.md). For bugs, use [debug-with-evidence](.agents/skills/debug-with-evidence/SKILL.md) to reproduce the failure and add a regression test.
+- Use [verify-change](.agents/skills/verify-change/SKILL.md) to choose checks and [verify-wayfinder](.agents/skills/verify-wayfinder/SKILL.md) to exercise the affected journeys. For ranking, sequencing or audio scoring add [wayfinder-quality](.agents/skills/wayfinder-quality/SKILL.md).
 - For requested independent review of playlist mutations use the read-only `playlist-integrity` agent in .codex/agents/playlist-integrity.toml. Otherwise apply its checklist directly.
 
 ## Change boundaries
 
-Use emiStack github-flow when available. Keep one logical change per commit with `type(scope): description`. Check staged files and verification results before committing. Use short-lived branches for collaboration and keep PR titles aligned with commits.
+Before editing, create a fresh branch from the latest `origin/main` for each independent change, including docs and configuration. Use `type/number-short-description` when an issue exists or `type/short-description` otherwise. Keep follow-ups on the same branch. Never commit directly to main or reuse a branch for unrelated work.
+
+Keep one logical change per commit with `type(scope): description`. Check staged files and verification results before committing. Align PR titles with commits. Use squash merge only when authorized.
 
 - Edit src/ and regenerate wayfinder.js with `bun run build`. Keep module order and standalone exports in sync with build.ts. Run `bun run verify` before delivering code. It checks the bundle without rewriting it.
 - Keep pure scoring in core.js and crawler.js. Isolate Spotify requests in crawler-adapter.js and extension.js. Keep UI styles scoped to Wayfinder. Reuse assets/wayfinder.svg and Aurora variables in ui.js.
@@ -19,4 +23,4 @@ Use emiStack github-flow when available. Keep one logical change per commit with
 - Use synthetic fixtures by default. Keep personal data, access tokens and local Spotify configuration out of the repository. Changing a live installation or playlist requires authorization for that action.
 - Report what changed, checks run, skipped live behavior and any remaining risks. Update user instructions when labels, permissions or recovery behavior change.
 
-Local workflows are in testing. Keep reusable emiStack guidance upstream and project-specific procedures here.
+Keep project-specific procedures here. See [skill provenance and updates](.agents/README.md) before refreshing the shared skills.
