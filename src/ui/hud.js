@@ -217,15 +217,20 @@ export function createHud() {
       const tuneCard = element("div", "", "wayfinder-hub-card");
       if (ctx.uri && ctx.customMix) {
         tuneCard.append(
-          element("h3", "Listen & tune by ear"),
-          element("p", "Compare Spotify Auto vs. tuned transitions with instant A/B playback, visual overlap timeline, and vocal-clash checks.")
+          element("h3", "DJ transition engine"),
+          element("p", "Automatically fix mid-song cuts, vocal clashes, key clashes, and short tracks in one click — or inspect pairs by ear.")
         );
-        const tBtn = element("button", "Tune transitions", "wayfinder-hub-cta");
+        const autoBtn = element("button", "Auto-tune all transitions", "wayfinder-hub-cta");
+        autoBtn.onclick = () => {
+          closeHub();
+          ctx.onAutoTune?.();
+        };
+        const tBtn = element("button", "Review & tune by ear", "wayfinder-hub-cta is-sec");
         tBtn.onclick = () => {
           closeHub();
           ctx.onTune?.();
         };
-        tuneCard.append(tBtn);
+        tuneCard.append(autoBtn, tBtn);
       } else {
         tuneCard.append(
           element("h3", "Spotify Mix required"),

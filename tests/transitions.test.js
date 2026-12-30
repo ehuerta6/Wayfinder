@@ -188,4 +188,53 @@ test("plan rescues mid-song transitions, caps short vocal tracks, and never cuts
   expect(guarded.transition.overlap.startAMs).toBeGreaterThanOrEqual(60480);
   expect(guarded.transition.overlap.startBMs).toBeLessThanOrEqual(14080);
   expect(guarded.transition.overlap.durationBars).toBe(2);
+  const lateBCur = {
+    overlap: {
+      trackAUri: a.uri,
+      trackBUri: b.uri,
+      startAMs: 172e3,
+      startBMs: 15e3,
+      durationMs: 8e3,
+      durationBars: 4,
+      speedB: 1,
+      isBeatmatched: true
+    },
+    preset: { id: 1 }
+  };
+  expect(T.needsAttention(a, b, lateBCur.overlap, null, null)).toBe(true);
+  const fixedB = T.plan(a, b, lateBCur, [], null, null, { styles });
+  expect(fixedB).not.toBeNull();
+  expect(fixedB.transition.overlap.startBMs).toBeLessThanOrEqual(4e3);
+});
+test("fast save runs non-adjacent workers, skips hung calls at timeout, and retries 429 once", async () => {
+  const items = Array.from({ length: 5 }, (_, i) => track("t" + i));
+  const makeRow = (i) => {
+    const x = items[i], y = items[i + 1];
+    const o = { trackAUri: x.uri, trackBUri: y.uri, startAMs: 176e3, startBMs: 0, durationMs: 4e3, durationBars: 2, speedB: 1, isBeatmatched: true };
+    const cur = { overlap: o, preset: { id: 1 } };
+    return { index: i, a: x, b: y, current: cur, transition: T.recipe(cur, x, y, o) };
+  };
+  const batch = [0, 1, 2, 3].map(makeRow);
+  const calls = new Map();
+  const api = {
+    invalidateTransitionCache() {
+    },
+    setTransitionForTrack: async (_, uid) => {
+      const n = (calls.get(uid) || 0) + 1;
+      calls.set(uid, n);
+      if (uid === "t1") return new Promise(() => {});
+      if (uid === "t2" && n === 1) throw Object.assign(Error("rate limited"), { status: 429 });
+    }
+  };
+  const updates = [];
+  const saved = await T.save(api, "playlist", batch, async () => items, (n, total, info) => updates.push({ n, total, ...info }), {
+    fast: true,
+    concurrency: 4,
+    timeoutMs: 60,
+    retryDelayMs: 20
+  });
+  expect(saved).toBe(3);
+  expect(calls.get("t1")).toBe(1);
+  expect(calls.get("t2")).toBe(2);
+  expect(updates.at(-1)).toEqual({ n: 4, total: 4, saved: 3, skipped: 1 });
 });

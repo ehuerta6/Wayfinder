@@ -37,6 +37,7 @@ export function createHubController({
       onMixExisting: () => start(uri, true),
       onMixCopy: () => start(uri, false),
       onFilter: () => playlists.run(uri, () => filterPlaylist(uri)),
+      onAutoTune: () => playlists.run(uri, () => tuneTransitions(uri, { autoApply: true, notify: true })),
       onTune: () => playlists.run(uri, () => tuneTransitions(uri)),
       onResume: () => playlists.run(uri, () => playlists.recover(uri, false)),
       onRollback: () => playlists.run(uri, () => playlists.recover(uri, true)),

@@ -44,9 +44,9 @@ const WayfinderTransitions = (() => {
   function boundaryBounds(a, b) {
     const lenA = length(a);
     const lenB = length(b);
-    const minStartA = finite(lenA) && lenA > 0 ? Math.max(0, lenA - Math.min(36e3, Math.round(lenA * 0.28))) : 0;
-    const minEndA = finite(lenA) && lenA > 0 ? Math.max(0, lenA - Math.min(18e3, Math.round(lenA * 0.16))) : 0;
-    const maxStartB = finite(lenB) && lenB > 0 ? Math.min(20e3, Math.round(lenB * 0.16)) : Infinity;
+    const minStartA = finite(lenA) && lenA > 0 ? Math.max(0, lenA - Math.min(28e3, Math.round(lenA * 0.22))) : 0;
+    const minEndA = finite(lenA) && lenA > 0 ? Math.max(0, lenA - Math.min(12e3, Math.round(lenA * 0.1))) : 0;
+    const maxStartB = finite(lenB) && lenB > 0 ? Math.min(4e3, Math.round(lenB * 0.04)) : Infinity;
     return { lenA, lenB, minStartA, minEndA, maxStartB };
   }
   function hasMidSongIssue(a, b, o) {
@@ -306,7 +306,7 @@ const WayfinderTransitions = (() => {
         if (linesA && exit < original.startAMs + original.durationMs && midLine(linesA, exit)) return;
         if (linesB && window.startBMs > original.startBMs && midLine(linesB, window.startBMs)) return;
         const lost = hasMidSong ? Math.max(0, bounds.lenA - exit) + window.startBMs : Math.max(0, original.startAMs + original.durationMs - exit) + Math.max(0, window.startBMs - original.startBMs);
-        const score = windowPenalty(window, conflict) + 0.35 * lost + 0.04 * (original.durationMs - window.durationMs);
+        const score = windowPenalty(window, conflict) + 0.35 * lost + 0.25 * window.startBMs + 0.04 * (original.durationMs - window.durationMs);
         if (score >= cost) return;
         const recommendedStyle = opts?.styles ? recommendStyle(a, b, window, conflict, opts.styles) : null;
         const styledBase = recommendedStyle && (hasMusicalIssue || base.preset?.id === 1) ? { ...base, preset: { ...base.preset, id: recommendedStyle.id } } : base;
@@ -342,7 +342,10 @@ const WayfinderTransitions = (() => {
       const bar = o.durationMs / o.durationBars;
       const lastVocalEndA = linesA?.at(-1)?.[1];
       const introY = Math.ceil(-o.startBMs / (bar * o.speedB));
-      const yOffsets = [...new Set([0, -1, 1, -2, 2, -4, 4, introY, introY + 1, introY + 2])];
+      const startBCandidates = [...new Set([
+        0,
+        ...[0, -1, 1, -2, introY, introY + 1].map((y) => Math.round(o.startBMs + y * bar * o.speedB))
+      ])].filter((t) => t >= 0 && t <= bounds.maxStartB);
       for (const n of new Set([o.durationBars, 16, 8, 4, 2])) {
         if (n > o.durationBars) continue;
         const outroX = Math.floor((bounds.lenA - o.startAMs - n * bar) / bar);
@@ -352,11 +355,11 @@ const WayfinderTransitions = (() => {
           xSet.add(Math.floor((lastVocalEndA - o.startAMs) / bar));
         }
         for (const x of xSet) {
-          for (const y of yOffsets) {
+          for (const startBMs of startBCandidates) {
             consider({
               ...o,
               startAMs: Math.round(o.startAMs + x * bar),
-              startBMs: Math.round(o.startBMs + y * bar * o.speedB),
+              startBMs,
               durationBars: n,
               durationMs: Math.round(bar * n)
             });
@@ -377,13 +380,96 @@ const WayfinderTransitions = (() => {
     const byIndex = new Map(rows.map((r) => [r.index, r]));
     return rows.find((r) => intersects(r.transition?.overlap, byIndex.get(r.index + 1)?.transition?.overlap));
   }
-  async function save(api, uri, rows, read, progress) {
+  async function save(api, uri, rows, read, progress, opts = {}) {
     if (collision(rows)) throw Error("Adjacent transitions overlap. Shorten them before saving.");
+    if (opts.fast && rows.length > 1) {
+      const live = await read();
+      const matches = (track, i, items = live) => items[i]?.uid === track.uid && items[i]?.uri === track.uri;
+      const validRows = rows.filter(({ a, b, index, transition }) => matches(a, index) && matches(b, index + 1) && fits(transition.overlap, a, b) && transition.overlap.trackARowId === a.uid && transition.overlap.trackBRowId === b.uid);
+      if (!validRows.length) return 0;
+      const withGuard = (promise, ms) => new Promise((resolve, reject) => {
+        if (opts.signal?.aborted) return reject(Error("Cancelled"));
+        let settled = false;
+        const doneGuard = (fn, val) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          opts.signal?.removeEventListener?.("abort", onAbort);
+          fn(val);
+        };
+        const onAbort = () => doneGuard(reject, Error("Cancelled"));
+        const timer = setTimeout(() => doneGuard(reject, Error("Timed out")), ms);
+        opts.signal?.addEventListener?.("abort", onAbort, { once: true });
+        Promise.resolve(promise).then((v) => doneGuard(resolve, v), (e) => doneGuard(reject, e));
+      });
+      const timeoutMs = opts.timeoutMs || 4500;
+      const workerCount = Math.min(opts.concurrency || 8, validRows.length);
+      let maxActive = workerCount;
+      let active = 0;
+      let cooldownUntil = 0;
+      let saved = 0;
+      let skipped = 0;
+      let processed = 0;
+      const inFlight = new Set();
+      const queue = [
+        ...validRows.filter((r) => r.index % 2 === 0),
+        ...validRows.filter((r) => r.index % 2 !== 0)
+      ];
+      const worker = async () => {
+        while (!opts.signal?.aborted) {
+          if (!queue.length) return;
+          const now = Date.now();
+          if (now < cooldownUntil) {
+            await wait(Math.min(200, cooldownUntil - now));
+            continue;
+          }
+          if (active >= maxActive) {
+            await wait(40);
+            continue;
+          }
+          const pickIdx = queue.findIndex((r) => !inFlight.has(r.index - 1) && !inFlight.has(r.index) && !inFlight.has(r.index + 1));
+          if (pickIdx < 0) {
+            await wait(20);
+            continue;
+          }
+          const [row] = queue.splice(pickIdx, 1);
+          inFlight.add(row.index);
+          active++;
+          let requeued = false;
+          try {
+            await withGuard(api.setTransitionForTrack(uri, row.a.uid, row.transition, { previousTransition: { type: "auto", transition: row.current } }), timeoutMs);
+            saved++;
+          } catch (e) {
+            const is429 = Number(e?.status ?? e?.code) === 429;
+            if (is429 && !row._retried && !opts.signal?.aborted) {
+              maxActive = Math.max(2, Math.floor(maxActive / 2));
+              cooldownUntil = Math.max(cooldownUntil, Date.now() + (opts.retryDelayMs ?? 1500));
+              row._retried = true;
+              queue.push(row);
+              requeued = true;
+            } else {
+              skipped++;
+            }
+          } finally {
+            active--;
+            inFlight.delete(row.index);
+            if (!requeued) {
+              processed++;
+              progress?.(processed, validRows.length, { saved, skipped });
+            }
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      api.invalidateTransitionCache(uri);
+      return saved;
+    }
     let verified = 0;
+    let live = null;
     for (const row of rows) {
       const { a, b, index, transition } = row;
       try {
-        const live = await read();
+        if (!live) live = await read();
         const matches = (track, i, items = live) => items[i]?.uid === track.uid && items[i]?.uri === track.uri;
         if (!matches(a, index) || !matches(b, index + 1) || !fits(transition.overlap, a, b) || transition.overlap.trackARowId !== a.uid || transition.overlap.trackBRowId !== b.uid)
           throw Error("Track pair changed");
@@ -399,11 +485,12 @@ const WayfinderTransitions = (() => {
           if (!t?.overlap) throw Error("Could not check adjacent transition");
           return t.overlap;
         }
-        if (intersects(await neighbor(index - 1), transition.overlap) || intersects(transition.overlap, await neighbor(index + 1)))
+        const [prevOverlap, nextOverlap] = await Promise.all([neighbor(index - 1), neighbor(index + 1)]);
+        if (intersects(prevOverlap, transition.overlap) || intersects(transition.overlap, nextOverlap))
           throw Error("Edit overlaps an adjacent transition");
         await api.setTransitionForTrack(uri, a.uid, transition, { previousTransition: { type: "auto", transition: row.current } });
         let saved;
-        for (const delay of [0, 250, 600, 1200, 2e3]) {
+        for (const delay of [0, 100, 250, 600, 1200]) {
           if (delay) await wait(delay);
           saved = await custom();
           if (saved) break;
@@ -411,6 +498,7 @@ const WayfinderTransitions = (() => {
         if (!sameRecipe(saved, transition)) throw Error("Spotify did not confirm the transition");
         const after = await read();
         if (!matches(a, index, after) || !matches(b, index + 1, after)) throw Error("Order changed while saving");
+        live = after;
         verified++;
         progress?.(verified, rows.length);
       } catch (e) {

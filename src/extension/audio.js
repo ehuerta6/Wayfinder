@@ -147,7 +147,7 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
     try {
       const failedIds = [];
       let nextIdx = 0;
-      const workers = Array.from({ length: Math.min(4, toFetch.length) }, async () => {
+      const workers = Array.from({ length: Math.min(8, toFetch.length) }, async () => {
         while (nextIdx < toFetch.length) {
           checkAborted(signal);
           const id = toFetch[nextIdx++];
@@ -256,17 +256,14 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
   async function describe(items, progress, signal) {
     checkAborted(signal);
     const ids = [...new Set(items.map((it) => it.uri.split(":")[2]))];
-    const { features: f, failed, total } = await audioFeatures(ids, progress, signal);
+    const v2Keys = ids.map((id) => "v2:" + id);
+    const [{ features: f, failed, total }, v2Cached] = await Promise.all([
+      audioFeatures(ids, progress, signal),
+      cacheGet(v2Keys).catch(() => ({}))
+    ]);
     checkAborted(signal);
     if (total >= 5 && failed / total > 0.3) {
       say(`warning: audio features unavailable for ${failed}/${total} tracks (using available metadata)`);
-    }
-    const v2Keys = ids.map((id) => "v2:" + id);
-    let v2Cached = {};
-    try {
-      v2Cached = await cacheGet(v2Keys);
-    } catch {
-      v2Cached = {};
     }
     const v2Fresh = {};
     const described = items.map((it) => {

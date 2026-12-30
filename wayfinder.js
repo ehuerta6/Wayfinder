@@ -5185,9 +5185,9 @@ SOFTWARE.
         function boundaryBounds(a, b) {
           const lenA = length(a);
           const lenB = length(b);
-          const minStartA = finite(lenA) && lenA > 0 ? Math.max(0, lenA - Math.min(36e3, Math.round(lenA * 0.28))) : 0;
-          const minEndA = finite(lenA) && lenA > 0 ? Math.max(0, lenA - Math.min(18e3, Math.round(lenA * 0.16))) : 0;
-          const maxStartB = finite(lenB) && lenB > 0 ? Math.min(2e4, Math.round(lenB * 0.16)) : Infinity;
+          const minStartA = finite(lenA) && lenA > 0 ? Math.max(0, lenA - Math.min(28e3, Math.round(lenA * 0.22))) : 0;
+          const minEndA = finite(lenA) && lenA > 0 ? Math.max(0, lenA - Math.min(12e3, Math.round(lenA * 0.1))) : 0;
+          const maxStartB = finite(lenB) && lenB > 0 ? Math.min(4e3, Math.round(lenB * 0.04)) : Infinity;
           return { lenA, lenB, minStartA, minEndA, maxStartB };
         }
         function hasMidSongIssue(a, b, o) {
@@ -5447,7 +5447,7 @@ SOFTWARE.
               if (linesA && exit < original.startAMs + original.durationMs && midLine(linesA, exit)) return;
               if (linesB && window2.startBMs > original.startBMs && midLine(linesB, window2.startBMs)) return;
               const lost = hasMidSong ? Math.max(0, bounds.lenA - exit) + window2.startBMs : Math.max(0, original.startAMs + original.durationMs - exit) + Math.max(0, window2.startBMs - original.startBMs);
-              const score = windowPenalty(window2, conflict) + 0.35 * lost + 0.04 * (original.durationMs - window2.durationMs);
+              const score = windowPenalty(window2, conflict) + 0.35 * lost + 0.25 * window2.startBMs + 0.04 * (original.durationMs - window2.durationMs);
               if (score >= cost) return;
               const recommendedStyle = opts?.styles ? recommendStyle(a, b, window2, conflict, opts.styles) : null;
               const styledBase = recommendedStyle && (hasMusicalIssue || base.preset?.id === 1) ? { ...base, preset: { ...base.preset, id: recommendedStyle.id } } : base;
@@ -5483,7 +5483,10 @@ SOFTWARE.
             const bar = o.durationMs / o.durationBars;
             const lastVocalEndA = linesA?.at(-1)?.[1];
             const introY = Math.ceil(-o.startBMs / (bar * o.speedB));
-            const yOffsets = [.../* @__PURE__ */ new Set([0, -1, 1, -2, 2, -4, 4, introY, introY + 1, introY + 2])];
+            const startBCandidates = [.../* @__PURE__ */ new Set([
+              0,
+              ...[0, -1, 1, -2, introY, introY + 1].map((y) => Math.round(o.startBMs + y * bar * o.speedB))
+            ])].filter((t) => t >= 0 && t <= bounds.maxStartB);
             for (const n of /* @__PURE__ */ new Set([o.durationBars, 16, 8, 4, 2])) {
               if (n > o.durationBars) continue;
               const outroX = Math.floor((bounds.lenA - o.startAMs - n * bar) / bar);
@@ -5493,11 +5496,11 @@ SOFTWARE.
                 xSet.add(Math.floor((lastVocalEndA - o.startAMs) / bar));
               }
               for (const x of xSet) {
-                for (const y of yOffsets) {
+                for (const startBMs of startBCandidates) {
                   consider({
                     ...o,
                     startAMs: Math.round(o.startAMs + x * bar),
-                    startBMs: Math.round(o.startBMs + y * bar * o.speedB),
+                    startBMs,
                     durationBars: n,
                     durationMs: Math.round(bar * n)
                   });
@@ -5518,13 +5521,96 @@ SOFTWARE.
           const byIndex = new Map(rows.map((r) => [r.index, r]));
           return rows.find((r) => intersects(r.transition?.overlap, byIndex.get(r.index + 1)?.transition?.overlap));
         }
-        async function save(api, uri, rows, read, progress) {
+        async function save(api, uri, rows, read, progress, opts = {}) {
           if (collision(rows)) throw Error("Adjacent transitions overlap. Shorten them before saving.");
+          if (opts.fast && rows.length > 1) {
+            const live2 = await read();
+            const matches = (track, i, items = live2) => items[i]?.uid === track.uid && items[i]?.uri === track.uri;
+            const validRows = rows.filter(({ a, b, index, transition }) => matches(a, index) && matches(b, index + 1) && fits(transition.overlap, a, b) && transition.overlap.trackARowId === a.uid && transition.overlap.trackBRowId === b.uid);
+            if (!validRows.length) return 0;
+            const withGuard = (promise, ms) => new Promise((resolve, reject) => {
+              if (opts.signal?.aborted) return reject(Error("Cancelled"));
+              let settled = false;
+              const doneGuard = (fn, val) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                opts.signal?.removeEventListener?.("abort", onAbort);
+                fn(val);
+              };
+              const onAbort = () => doneGuard(reject, Error("Cancelled"));
+              const timer = setTimeout(() => doneGuard(reject, Error("Timed out")), ms);
+              opts.signal?.addEventListener?.("abort", onAbort, { once: true });
+              Promise.resolve(promise).then((v) => doneGuard(resolve, v), (e) => doneGuard(reject, e));
+            });
+            const timeoutMs = opts.timeoutMs || 4500;
+            const workerCount = Math.min(opts.concurrency || 8, validRows.length);
+            let maxActive = workerCount;
+            let active = 0;
+            let cooldownUntil = 0;
+            let saved = 0;
+            let skipped = 0;
+            let processed = 0;
+            const inFlight = /* @__PURE__ */ new Set();
+            const queue = [
+              ...validRows.filter((r) => r.index % 2 === 0),
+              ...validRows.filter((r) => r.index % 2 !== 0)
+            ];
+            const worker = async () => {
+              while (!opts.signal?.aborted) {
+                if (!queue.length) return;
+                const now = Date.now();
+                if (now < cooldownUntil) {
+                  await wait(Math.min(200, cooldownUntil - now));
+                  continue;
+                }
+                if (active >= maxActive) {
+                  await wait(40);
+                  continue;
+                }
+                const pickIdx = queue.findIndex((r) => !inFlight.has(r.index - 1) && !inFlight.has(r.index) && !inFlight.has(r.index + 1));
+                if (pickIdx < 0) {
+                  await wait(20);
+                  continue;
+                }
+                const [row] = queue.splice(pickIdx, 1);
+                inFlight.add(row.index);
+                active++;
+                let requeued = false;
+                try {
+                  await withGuard(api.setTransitionForTrack(uri, row.a.uid, row.transition, { previousTransition: { type: "auto", transition: row.current } }), timeoutMs);
+                  saved++;
+                } catch (e) {
+                  const is429 = Number(e?.status ?? e?.code) === 429;
+                  if (is429 && !row._retried && !opts.signal?.aborted) {
+                    maxActive = Math.max(2, Math.floor(maxActive / 2));
+                    cooldownUntil = Math.max(cooldownUntil, Date.now() + (opts.retryDelayMs ?? 1500));
+                    row._retried = true;
+                    queue.push(row);
+                    requeued = true;
+                  } else {
+                    skipped++;
+                  }
+                } finally {
+                  active--;
+                  inFlight.delete(row.index);
+                  if (!requeued) {
+                    processed++;
+                    progress?.(processed, validRows.length, { saved, skipped });
+                  }
+                }
+              }
+            };
+            await Promise.all(Array.from({ length: workerCount }, () => worker()));
+            api.invalidateTransitionCache(uri);
+            return saved;
+          }
           let verified = 0;
+          let live = null;
           for (const row of rows) {
             const { a, b, index, transition } = row;
             try {
-              const live = await read();
+              if (!live) live = await read();
               const matches = (track, i, items = live) => items[i]?.uid === track.uid && items[i]?.uri === track.uri;
               if (!matches(a, index) || !matches(b, index + 1) || !fits(transition.overlap, a, b) || transition.overlap.trackARowId !== a.uid || transition.overlap.trackBRowId !== b.uid)
                 throw Error("Track pair changed");
@@ -5540,11 +5626,12 @@ SOFTWARE.
                 if (!t?.overlap) throw Error("Could not check adjacent transition");
                 return t.overlap;
               }
-              if (intersects(await neighbor(index - 1), transition.overlap) || intersects(transition.overlap, await neighbor(index + 1)))
+              const [prevOverlap, nextOverlap] = await Promise.all([neighbor(index - 1), neighbor(index + 1)]);
+              if (intersects(prevOverlap, transition.overlap) || intersects(transition.overlap, nextOverlap))
                 throw Error("Edit overlaps an adjacent transition");
               await api.setTransitionForTrack(uri, a.uid, transition, { previousTransition: { type: "auto", transition: row.current } });
               let saved;
-              for (const delay of [0, 250, 600, 1200, 2e3]) {
+              for (const delay of [0, 100, 250, 600, 1200]) {
                 if (delay) await wait(delay);
                 saved = await custom();
                 if (saved) break;
@@ -5552,6 +5639,7 @@ SOFTWARE.
               if (!sameRecipe(saved, transition)) throw Error("Spotify did not confirm the transition");
               const after = await read();
               if (!matches(a, index, after) || !matches(b, index + 1, after)) throw Error("Order changed while saving");
+              live = after;
               verified++;
               progress?.(verified, rows.length);
             } catch (e) {
@@ -6170,15 +6258,20 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         const tuneCard = element("div", "", "wayfinder-hub-card");
         if (ctx.uri && ctx.customMix) {
           tuneCard.append(
-            element("h3", "Listen & tune by ear"),
-            element("p", "Compare Spotify Auto vs. tuned transitions with instant A/B playback, visual overlap timeline, and vocal-clash checks.")
+            element("h3", "DJ transition engine"),
+            element("p", "Automatically fix mid-song cuts, vocal clashes, key clashes, and short tracks in one click \u2014 or inspect pairs by ear.")
           );
-          const tBtn = element("button", "Tune transitions", "wayfinder-hub-cta");
+          const autoBtn = element("button", "Auto-tune all transitions", "wayfinder-hub-cta");
+          autoBtn.onclick = () => {
+            closeHub();
+            ctx.onAutoTune?.();
+          };
+          const tBtn = element("button", "Review & tune by ear", "wayfinder-hub-cta is-sec");
           tBtn.onclick = () => {
             closeHub();
             ctx.onTune?.();
           };
-          tuneCard.append(tBtn);
+          tuneCard.append(autoBtn, tBtn);
         } else {
           tuneCard.append(
             element("h3", "Spotify Mix required"),
@@ -7808,7 +7901,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     }
     async function verifyMove(uri, history, next, shared) {
       let lastItems = null;
-      for (const delay of [shared ? 200 : 0, 200, 400, 800, 1600, 2400, 3200]) {
+      for (const delay of [shared ? 120 : 0, 100, 250, 500, 1e3, 1800, 2800]) {
         if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
         const { items } = await read(uri);
         if (same(items, next)) return items;
@@ -7865,7 +7958,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
             let drifted = false;
             for (let i = 0; i < total; i++) {
               const { batch, position, next } = plan[i];
-              if (verified > 0) await new Promise((resolve) => setTimeout(resolve, 350));
+              if (verified > 0) await new Promise((resolve) => setTimeout(resolve, 180));
               const pct = total ? Math.round(i / total * 100) : 100;
               try {
                 await runStep(batch, position, next, `Syncing block ${i + 1} / ${total}`, pct);
@@ -8282,7 +8375,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       try {
         const failedIds = [];
         let nextIdx = 0;
-        const workers = Array.from({ length: Math.min(4, toFetch.length) }, async () => {
+        const workers = Array.from({ length: Math.min(8, toFetch.length) }, async () => {
           while (nextIdx < toFetch.length) {
             checkAborted(signal);
             const id = toFetch[nextIdx++];
@@ -8391,17 +8484,14 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     async function describe(items, progress, signal) {
       checkAborted(signal);
       const ids = [...new Set(items.map((it) => it.uri.split(":")[2]))];
-      const { features: f, failed, total } = await audioFeatures(ids, progress, signal);
+      const v2Keys = ids.map((id) => "v2:" + id);
+      const [{ features: f, failed, total }, v2Cached] = await Promise.all([
+        audioFeatures(ids, progress, signal),
+        cacheGet(v2Keys).catch(() => ({}))
+      ]);
       checkAborted(signal);
       if (total >= 5 && failed / total > 0.3) {
         say(`warning: audio features unavailable for ${failed}/${total} tracks (using available metadata)`);
-      }
-      const v2Keys = ids.map((id) => "v2:" + id);
-      let v2Cached = {};
-      try {
-        v2Cached = await cacheGet(v2Keys);
-      } catch {
-        v2Cached = {};
       }
       const v2Fresh = {};
       const described = items.map((it) => {
@@ -8521,6 +8611,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         onMixExisting: () => start(uri, true),
         onMixCopy: () => start(uri, false),
         onFilter: () => playlists.run(uri, () => filterPlaylist(uri)),
+        onAutoTune: () => playlists.run(uri, () => tuneTransitions(uri, { autoApply: true, notify: true })),
         onTune: () => playlists.run(uri, () => tuneTransitions(uri)),
         onResume: () => playlists.run(uri, () => playlists.recover(uri, false)),
         onRollback: () => playlists.run(uri, () => playlists.recover(uri, true)),
@@ -8780,16 +8871,16 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       const uri = await Platform.RootlistAPI.createPlaylist(name, { before: "start" });
       if (!uri || !URI.isPlaylistV1OrV2(uri) || sources.some((source) => source.split(":").pop() === uri.split(":").pop()))
         throw Error("could not verify the new playlist");
-      await new Promise((r) => setTimeout(r, 800));
+      await new Promise((r) => setTimeout(r, 300));
       try {
         for (let i = 0; i < uris.length; i += 100) {
           await Platform.PlaylistAPI.add(uri, uris.slice(i, i + 100), { after: "end" });
-          if (i + 100 < uris.length) await new Promise((r) => setTimeout(r, 200));
+          if (i + 100 < uris.length) await new Promise((r) => setTimeout(r, 80));
         }
       } catch (e) {
         throw Error(`copy created but may be incomplete. ${e.message}`);
       }
-      for (const delay of [250, 500, 900, 1400, 2e3]) {
+      for (const delay of [120, 250, 500, 1e3, 1800]) {
         await new Promise((resolve) => setTimeout(resolve, delay));
         try {
           if (matchesCopy((await playlists.read(uri)).items, uris)) return uri;
@@ -9006,7 +9097,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
           progress(tags.size, ids.length);
         }
       }
-      await Promise.all([worker(), worker()]);
+      await Promise.all(Array.from({ length: Math.min(6, ids.length) }, () => worker()));
       return tracks.map((t) => ({
         ...t,
         genres: [...new Set(t.artistIds.flatMap((id) => tags.get(id) || []))],
@@ -9237,7 +9328,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         "stopTransitionPreview"
       ].every((k) => typeof api?.[k] === "function");
     }
-    async function tuneTransitions(uri, { autoApply = false, audioTracks = null } = {}) {
+    async function tuneTransitions(uri, { autoApply = false, audioTracks = null, notify = false } = {}) {
       const api = Platform.PlaylistMixingAPI;
       const T = WayfinderTransitions3;
       if (!hasMixingApi())
@@ -9247,22 +9338,10 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         if (!snapshot.customMix) throw Error("Enable Mix on a playlist you own with editable transitions.");
         return snapshot.items;
       };
-      if (autoApply) await new Promise((resolve) => setTimeout(resolve, 800));
+      if (autoApply && !notify) await new Promise((resolve) => setTimeout(resolve, 350));
       const items = await read();
-      const audioByUri = /* @__PURE__ */ new Map();
-      try {
-        const described = Array.isArray(audioTracks) && audioTracks.length ? audioTracks : await describe(items.filter(supported));
-        for (const t of described || []) {
-          if (t?.uri) audioByUri.set(t.uri, t);
-        }
-      } catch {
-      }
-      const withAudio = (item) => {
-        const m = audioByUri.get(item?.uri);
-        return m ? { ...item, bpm: m.bpm, cam: m.cam, energy: m.energy, timeSignature: m.timeSignature, instrumentalness: m.instrumentalness, speechiness: m.speechiness } : item;
-      };
-      const stats = { custom: 0, missing: 0, unavailable: 0, styles: [] };
-      const limited = (e) => Number(e?.status ?? e?.code) === 429;
+      const supportedItems = items.filter(supported);
+      const lyrKeys = [...new Set(supportedItems.map((it) => "lyr:" + it.uri.split(":")[2]))];
       const styles = {
         1: "Fade",
         2: "EQ swap",
@@ -9276,116 +9355,183 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         11: "Cut"
       };
       const ids = Object.keys(styles).map(Number);
-      try {
-        stats.max = await api.getMaxTransitionLength?.();
-        const result = await api.getStylesForPresetIds?.(ids);
-        if (result?.presetStyles?.length === ids.length)
-          stats.styles = ids.filter((id, i) => result.presetStyles[i]?.volumeStyle).map((id) => ({ id, name: styles[id] }));
-      } catch (e) {
-        if (limited(e)) throw e;
+      const limited = (e) => Number(e?.status ?? e?.code) === 429;
+      const [described, lyrStored, maxLen, styleRes] = await Promise.all([
+        Array.isArray(audioTracks) && audioTracks.length ? Promise.resolve(audioTracks) : describe(supportedItems).catch(() => []),
+        cacheGet(lyrKeys).catch(() => ({})),
+        api.getMaxTransitionLength?.().catch((e) => {
+          if (limited(e)) throw e;
+          return void 0;
+        }),
+        api.getStylesForPresetIds?.(ids).catch((e) => {
+          if (limited(e)) throw e;
+          return null;
+        })
+      ]);
+      const audioByUri = /* @__PURE__ */ new Map();
+      for (const t of described || []) {
+        if (t?.uri) audioByUri.set(t.uri, t);
       }
-      const cache = /* @__PURE__ */ new Map();
+      const withAudio = (item) => {
+        const m = audioByUri.get(item?.uri);
+        return m ? { ...item, bpm: m.bpm, cam: m.cam, energy: m.energy, timeSignature: m.timeSignature, instrumentalness: m.instrumentalness, speechiness: m.speechiness } : item;
+      };
+      const stats = { custom: 0, missing: 0, unavailable: 0, styles: [], max: maxLen };
+      if (styleRes?.presetStyles?.length === ids.length)
+        stats.styles = ids.filter((id, i) => styleRes.presetStyles[i]?.volumeStyle).map((id) => ({ id, name: styles[id] }));
+      const lyricMem = /* @__PURE__ */ new Map();
+      for (const it of supportedItems) {
+        const tid = it.uri.split(":")[2];
+        const rec = lyrStored["lyr:" + tid];
+        if (Array.isArray(rec)) lyricMem.set(it.uri, rec);
+      }
+      const lyricInFlight = /* @__PURE__ */ new Map();
+      const freshLyrics = /* @__PURE__ */ Object.create(null);
       let lyricCooldown = false;
-      async function vocals(t) {
-        if (cache.has(t.uri)) return cache.get(t.uri);
-        if (lyricCooldown || !Spicetify.CosmosAsync?.get) return null;
-        const image = t.album?.images?.[0]?.url || t.images?.[0]?.url || "";
-        const path = image ? "/image/" + encodeURIComponent(image) : "";
-        let timing = null;
-        try {
-          const data = await Spicetify.CosmosAsync.get("https://spclient.wg.spotify.com/color-lyrics/v2/track/" + t.uri.split(":")[2] + path + "?format=json&vocalRemoval=false");
-          if ([401, 403, 429].includes(Number(data?.code ?? data?.status))) lyricCooldown = true;
-          timing = T.intervals(data?.lyrics, t.duration?.milliseconds);
-        } catch (e) {
-          if ([401, 403, 429].includes(Number(e?.status ?? e?.code))) lyricCooldown = true;
-        }
-        cache.set(t.uri, timing);
-        return timing;
+      function vocals(t) {
+        if (lyricMem.has(t.uri)) return Promise.resolve(lyricMem.get(t.uri));
+        if (lyricInFlight.has(t.uri)) return lyricInFlight.get(t.uri);
+        if (lyricCooldown || !Spicetify.CosmosAsync?.get) return Promise.resolve(null);
+        const p = (async () => {
+          const tid = t.uri.split(":")[2];
+          const image = t.album?.images?.[0]?.url || t.images?.[0]?.url || "";
+          const path = image ? "/image/" + encodeURIComponent(image) : "";
+          let timing = null;
+          try {
+            const data = await Promise.race([
+              Spicetify.CosmosAsync.get("https://spclient.wg.spotify.com/color-lyrics/v2/track/" + tid + path + "?format=json&vocalRemoval=false"),
+              new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))
+            ]);
+            if ([401, 403, 429].includes(Number(data?.code ?? data?.status))) lyricCooldown = true;
+            timing = T.intervals(data?.lyrics, t.duration?.milliseconds);
+          } catch (e) {
+            if ([401, 403, 429].includes(Number(e?.status ?? e?.code))) lyricCooldown = true;
+          }
+          lyricMem.set(t.uri, timing);
+          if (Array.isArray(timing)) freshLyrics["lyr:" + tid] = timing;
+          lyricInFlight.delete(t.uri);
+          return timing;
+        })();
+        lyricInFlight.set(t.uri, p);
+        return p;
       }
       const rows = [];
       let autoCancelled = false;
+      const totalPairs = Math.max(0, items.length - 1);
       const scan = autoApply ? {
         cancelled: () => autoCancelled,
-        update: (done, total) => WayfinderUI2.progress(uri, "Tuning DJ transitions", `Scanning ${done} / ${total}`, total ? Math.round(done / total * 100) : null, { onCancel: () => {
+        update: (done2, total) => WayfinderUI2.progress(uri, "Tuning DJ transitions", `Scanning ${done2} / ${total}`, total ? Math.round(done2 / total * 100) : null, { onCancel: () => {
           autoCancelled = true;
         } }),
         close: () => WayfinderUI2.clear(uri)
       } : WayfinderUI2.scanStatus();
+      let cursor = 0;
+      let done = 0;
+      let rateLimitErr = null;
       try {
         api.invalidateTransitionCache(uri);
-        for (let i = 0; i < items.length - 1; i++) {
-          if (scan.cancelled()) return 0;
-          scan.update(i + 1, items.length - 1, rows.length);
-          const a = withAudio(items[i]), b = withAudio(items[i + 1]);
-          if (!supported(a) || !supported(b) || !a.duration?.milliseconds || !b.duration?.milliseconds) {
-            stats.unavailable++;
-            continue;
-          }
-          if (i) await new Promise((resolve) => setTimeout(resolve, 220));
-          if (scan.cancelled()) return;
-          const ctx = T.context(a, b);
-          let current;
-          try {
-            if (await api.getCustomTransitionForTrackPair(uri, a.uri, b.uri, ctx)) {
-              stats.custom++;
+        const worker = async () => {
+          while (cursor < totalPairs && !scan.cancelled() && !rateLimitErr) {
+            const i = cursor++;
+            const a = withAudio(items[i]), b = withAudio(items[i + 1]);
+            if (!supported(a) || !supported(b) || !a.duration?.milliseconds || !b.duration?.milliseconds) {
+              stats.unavailable++;
+              scan.update(++done, totalPairs, rows.length);
               continue;
             }
-            current = await api.getComposedTransitionForTrackPair(uri, a.uri, b.uri, ctx);
-          } catch (e) {
-            if (limited(e)) throw e;
-            stats.unavailable++;
-            continue;
-          }
-          const o = current?.overlap;
-          const base = T.recipe(current, a, b, o?.startBMs < 0 ? { ...o, startBMs: 0 } : o);
-          if (!base) {
-            stats.unavailable++;
-            continue;
-          }
-          const A = await vocals(a), B = await vocals(b);
-          if (!A || !B) stats.missing++;
-          const choices = [];
-          if (T.needsAttention(a, b, current.overlap, A, B) && api.getAutoTransitionCandidatesForTrackPair) {
-            let pair;
+            const ctx = T.context(a, b);
+            let current;
+            let A = null, B = null;
             try {
-              pair = await api.getAutoTransitionCandidatesForTrackPair(a.uri, b.uri, ctx);
+              const guardRpc = (p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))]);
+              if (await guardRpc(api.getCustomTransitionForTrackPair(uri, a.uri, b.uri, ctx))) {
+                stats.custom++;
+                scan.update(++done, totalPairs, rows.length);
+                continue;
+              }
+              [current, A, B] = await Promise.all([
+                guardRpc(api.getComposedTransitionForTrackPair(uri, a.uri, b.uri, ctx)),
+                vocals(a),
+                vocals(b)
+              ]);
             } catch (e) {
-              if (limited(e)) throw e;
+              if (limited(e)) {
+                rateLimitErr = e;
+                return;
+              }
+              stats.unavailable++;
+              scan.update(++done, totalPairs, rows.length);
+              continue;
             }
-            if (pair?.autoTransition) choices.push(pair.autoTransition);
-            if (pair?.beatmatchedCandidate && pair.beatmatchOverrideAllowed !== false) choices.push(pair.beatmatchedCandidate);
+            if (scan.cancelled() || rateLimitErr) return;
+            const o = current?.overlap;
+            const base = T.recipe(current, a, b, o?.startBMs < 0 ? { ...o, startBMs: 0 } : o);
+            if (!base) {
+              stats.unavailable++;
+              scan.update(++done, totalPairs, rows.length);
+              continue;
+            }
+            if (!A || !B) stats.missing++;
+            const choices = [];
+            if (T.needsAttention(a, b, current.overlap, A, B) && api.getAutoTransitionCandidatesForTrackPair) {
+              try {
+                const pair = await Promise.race([
+                  api.getAutoTransitionCandidatesForTrackPair(a.uri, b.uri, ctx),
+                  new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))
+                ]);
+                if (pair?.autoTransition) choices.push(pair.autoTransition);
+                if (pair?.beatmatchedCandidate && pair.beatmatchOverrideAllowed !== false) choices.push(pair.beatmatchedCandidate);
+              } catch (e) {
+                if (limited(e)) {
+                  rateLimitErr = e;
+                  return;
+                }
+              }
+            }
+            if (scan.cancelled() || rateLimitErr) return;
+            const candidate = T.plan(a, b, current, choices, A, B, { styles: stats.styles });
+            const proposed = stats.max > 0 && candidate?.transition.overlap.durationMs > stats.max ? null : candidate;
+            const activeTransition = proposed?.transition || base;
+            const recommendedStyle = proposed?.recommendedStyle || T.recommendStyle?.(a, b, activeTransition.overlap, T.clashMs(activeTransition.overlap, A, B), stats.styles) || null;
+            rows.push({
+              a,
+              b,
+              index: i,
+              current,
+              base,
+              transition: base,
+              choices,
+              linesA: A,
+              linesB: B,
+              ...proposed,
+              recommendedStyle,
+              suggested: proposed?.transition,
+              selected: !!proposed
+            });
+            scan.update(++done, totalPairs, rows.length);
           }
-          const candidate = T.plan(a, b, current, choices, A, B, { styles: stats.styles });
-          const proposed = stats.max > 0 && candidate?.transition.overlap.durationMs > stats.max ? null : candidate;
-          const activeTransition = proposed?.transition || base;
-          const recommendedStyle = proposed?.recommendedStyle || T.recommendStyle?.(a, b, activeTransition.overlap, T.clashMs(activeTransition.overlap, A, B), stats.styles) || null;
-          if (scan.cancelled()) return;
-          rows.push({
-            a,
-            b,
-            index: i,
-            current,
-            base,
-            transition: base,
-            choices,
-            linesA: A,
-            linesB: B,
-            ...proposed,
-            recommendedStyle,
-            suggested: proposed?.transition,
-            selected: !!proposed
-          });
-        }
+        };
+        await Promise.all(Array.from({ length: Math.min(8, totalPairs) }, () => worker()));
+        if (rateLimitErr) throw rateLimitErr;
+        if (scan.cancelled()) return 0;
       } finally {
         scan.close();
+        if (Object.keys(freshLyrics).length) {
+          cachePut(freshLyrics).catch(() => {
+          });
+        }
       }
+      rows.sort((x, y) => x.index - y.index);
       if (!rows.length) {
-        if (autoApply) return 0;
+        if (autoApply) {
+          if (notify) say("All transitions already look clean.");
+          return 0;
+        }
         throw Error("No editable Auto transitions found. Existing custom transitions were preserved.");
       }
       let savedTotal = 0;
-      const onSave = async (batch, onProgress) => {
-        const count = await T.save(api, uri, batch, read, onProgress);
+      const onSave = async (batch, onProgress, saveOpts) => {
+        const count = await T.save(api, uri, batch, read, onProgress, saveOpts);
         savedTotal += count;
         return count;
       };
@@ -9393,13 +9539,36 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         const proposedRows = rows.filter((r) => r.suggested).map((r) => ({ ...r, transition: r.suggested }));
         const safeBatch = [];
         for (const row of proposedRows) {
-          if (!T.collision([...safeBatch, row])) safeBatch.push(row);
+          const prev = safeBatch.at(-1);
+          if (!prev || prev.index + 1 !== row.index || !T.collision([prev, row])) safeBatch.push(row);
         }
-        if (!safeBatch.length) return 0;
+        if (!safeBatch.length) {
+          if (notify) say("All transitions already look clean.");
+          return 0;
+        }
+        const saveAc = typeof AbortController === "function" ? new AbortController() : null;
+        const saveCancelOpts = saveAc ? { onCancel: () => saveAc.abort() } : void 0;
+        const saveStart = Date.now();
+        const formatEta = (doneCount, totalCount, info) => {
+          const skippedSuffix = info?.skipped ? ` \xB7 ${info.skipped} skipped` : "";
+          if (doneCount < 3 || doneCount >= totalCount) return `${doneCount} / ${totalCount}${skippedSuffix}`;
+          const remainSec = Math.max(1, Math.round((Date.now() - saveStart) / doneCount * (totalCount - doneCount) / 1e3));
+          const eta = remainSec >= 60 ? `~${Math.floor(remainSec / 60)}m ${remainSec % 60}s left` : `~${remainSec}s left`;
+          return `${doneCount} / ${totalCount} \xB7 ${eta}${skippedSuffix}`;
+        };
         try {
-          await onSave(safeBatch, (n, total) => WayfinderUI2.progress(uri, "Applying DJ transitions", `${n} / ${total}`, total ? Math.round(n / total * 100) : null));
+          WayfinderUI2.progress(uri, "Applying DJ transitions", `0 / ${safeBatch.length}`, 0, saveCancelOpts);
+          await onSave(
+            safeBatch,
+            (n, total, info) => WayfinderUI2.progress(uri, "Applying DJ transitions", formatEta(n, total, info), total ? Math.round(n / total * 100) : null, saveCancelOpts),
+            { fast: true, signal: saveAc?.signal }
+          );
         } finally {
           WayfinderUI2.clear(uri);
+          log("auto-tune save", { saved: savedTotal, total: safeBatch.length, ms: Date.now() - saveStart });
+        }
+        if (notify && savedTotal > 0) {
+          say(`Auto-tuned ${savedTotal} transition${savedTotal === 1 ? "" : "s"}. Playlist order unchanged.`);
         }
         return savedTotal;
       }
@@ -9442,6 +9611,11 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       new Item("Find matching tracks", (uris) => openCrawler(uris)),
       new Item("Add to seed tray", (uris) => addToTray(uris)),
       new Item("Open seed tray", () => openCrawler([])),
+      new Item(
+        "Auto-tune transitions",
+        ([uri]) => playlists.run(uri, () => tuneTransitions(uri, { autoApply: true, notify: true })),
+        ([uri]) => URI.isPlaylistV1OrV2(uri)
+      ),
       new Item(
         "Tune transitions",
         ([uri]) => playlists.run(uri, () => tuneTransitions(uri)),

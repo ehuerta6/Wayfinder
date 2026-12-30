@@ -38,16 +38,16 @@ export async function initExtension({
     const uri = await Platform.RootlistAPI.createPlaylist(name, { before: "start" });
     if (!uri || !URI.isPlaylistV1OrV2(uri) || sources.some((source) => source.split(":").pop() === uri.split(":").pop()))
       throw Error("could not verify the new playlist");
-    await new Promise((r) => setTimeout(r, 800));
+    await new Promise((r) => setTimeout(r, 300));
     try {
       for (let i = 0; i < uris.length; i += 100) {
         await Platform.PlaylistAPI.add(uri, uris.slice(i, i + 100), { after: "end" });
-        if (i + 100 < uris.length) await new Promise((r) => setTimeout(r, 200));
+        if (i + 100 < uris.length) await new Promise((r) => setTimeout(r, 80));
       }
     } catch (e) {
       throw Error(`copy created but may be incomplete. ${e.message}`);
     }
-    for (const delay of [250, 500, 900, 1400, 2e3]) {
+    for (const delay of [120, 250, 500, 1e3, 1800]) {
       await new Promise((resolve) => setTimeout(resolve, delay));
       try {
         if (matchesCopy((await playlists.read(uri)).items, uris)) return uri;
@@ -264,7 +264,7 @@ export async function initExtension({
         progress(tags.size, ids.length);
       }
     }
-    await Promise.all([worker(), worker()]);
+    await Promise.all(Array.from({ length: Math.min(6, ids.length) }, () => worker()));
     return tracks.map((t) => ({
       ...t,
       genres: [...new Set(t.artistIds.flatMap((id) => tags.get(id) || []))],
@@ -495,7 +495,7 @@ export async function initExtension({
       "stopTransitionPreview"
     ].every((k) => typeof api?.[k] === "function");
   }
-  async function tuneTransitions(uri, { autoApply = false, audioTracks = null } = {}) {
+  async function tuneTransitions(uri, { autoApply = false, audioTracks = null, notify = false } = {}) {
     const api = Platform.PlaylistMixingAPI;
     const T = WayfinderTransitions;
     if (!hasMixingApi())
@@ -505,22 +505,10 @@ export async function initExtension({
       if (!snapshot.customMix) throw Error("Enable Mix on a playlist you own with editable transitions.");
       return snapshot.items;
     };
-    if (autoApply) await new Promise((resolve) => setTimeout(resolve, 800));
+    if (autoApply && !notify) await new Promise((resolve) => setTimeout(resolve, 350));
     const items = await read();
-    const audioByUri = new Map();
-    try {
-      const described = Array.isArray(audioTracks) && audioTracks.length ? audioTracks : await describe(items.filter(supported));
-      for (const t of described || []) {
-        if (t?.uri) audioByUri.set(t.uri, t);
-      }
-    } catch {
-    }
-    const withAudio = (item) => {
-      const m = audioByUri.get(item?.uri);
-      return m ? { ...item, bpm: m.bpm, cam: m.cam, energy: m.energy, timeSignature: m.timeSignature, instrumentalness: m.instrumentalness, speechiness: m.speechiness } : item;
-    };
-    const stats = { custom: 0, missing: 0, unavailable: 0, styles: [] };
-    const limited = (e) => Number(e?.status ?? e?.code) === 429;
+    const supportedItems = items.filter(supported);
+    const lyrKeys = [...new Set(supportedItems.map((it) => "lyr:" + it.uri.split(":")[2]))];
     const styles = {
       1: "Fade",
       2: "EQ swap",
@@ -534,114 +522,180 @@ export async function initExtension({
       11: "Cut"
     };
     const ids = Object.keys(styles).map(Number);
-    try {
-      stats.max = await api.getMaxTransitionLength?.();
-      const result = await api.getStylesForPresetIds?.(ids);
-      if (result?.presetStyles?.length === ids.length)
-        stats.styles = ids.filter((id, i) => result.presetStyles[i]?.volumeStyle).map((id) => ({ id, name: styles[id] }));
-    } catch (e) {
-      if (limited(e)) throw e;
+    const limited = (e) => Number(e?.status ?? e?.code) === 429;
+    const [described, lyrStored, maxLen, styleRes] = await Promise.all([
+      Array.isArray(audioTracks) && audioTracks.length ? Promise.resolve(audioTracks) : describe(supportedItems).catch(() => []),
+      cacheGet(lyrKeys).catch(() => ({})),
+      api.getMaxTransitionLength?.().catch((e) => {
+        if (limited(e)) throw e;
+        return void 0;
+      }),
+      api.getStylesForPresetIds?.(ids).catch((e) => {
+        if (limited(e)) throw e;
+        return null;
+      })
+    ]);
+    const audioByUri = new Map();
+    for (const t of described || []) {
+      if (t?.uri) audioByUri.set(t.uri, t);
     }
-    const cache = new Map();
+    const withAudio = (item) => {
+      const m = audioByUri.get(item?.uri);
+      return m ? { ...item, bpm: m.bpm, cam: m.cam, energy: m.energy, timeSignature: m.timeSignature, instrumentalness: m.instrumentalness, speechiness: m.speechiness } : item;
+    };
+    const stats = { custom: 0, missing: 0, unavailable: 0, styles: [], max: maxLen };
+    if (styleRes?.presetStyles?.length === ids.length)
+      stats.styles = ids.filter((id, i) => styleRes.presetStyles[i]?.volumeStyle).map((id) => ({ id, name: styles[id] }));
+    const lyricMem = new Map();
+    for (const it of supportedItems) {
+      const tid = it.uri.split(":")[2];
+      const rec = lyrStored["lyr:" + tid];
+      if (Array.isArray(rec)) lyricMem.set(it.uri, rec);
+    }
+    const lyricInFlight = new Map();
+    const freshLyrics = Object.create(null);
     let lyricCooldown = false;
-    async function vocals(t) {
-      if (cache.has(t.uri)) return cache.get(t.uri);
-      if (lyricCooldown || !Spicetify.CosmosAsync?.get) return null;
-      const image = t.album?.images?.[0]?.url || t.images?.[0]?.url || "";
-      const path = image ? "/image/" + encodeURIComponent(image) : "";
-      let timing = null;
-      try {
-        const data = await Spicetify.CosmosAsync.get("https://spclient.wg.spotify.com/color-lyrics/v2/track/" + t.uri.split(":")[2] + path + "?format=json&vocalRemoval=false");
-        if ([401, 403, 429].includes(Number(data?.code ?? data?.status))) lyricCooldown = true;
-        timing = T.intervals(data?.lyrics, t.duration?.milliseconds);
-      } catch (e) {
-        if ([401, 403, 429].includes(Number(e?.status ?? e?.code))) lyricCooldown = true;
-      }
-      cache.set(t.uri, timing);
-      return timing;
+    function vocals(t) {
+      if (lyricMem.has(t.uri)) return Promise.resolve(lyricMem.get(t.uri));
+      if (lyricInFlight.has(t.uri)) return lyricInFlight.get(t.uri);
+      if (lyricCooldown || !Spicetify.CosmosAsync?.get) return Promise.resolve(null);
+      const p = (async () => {
+        const tid = t.uri.split(":")[2];
+        const image = t.album?.images?.[0]?.url || t.images?.[0]?.url || "";
+        const path = image ? "/image/" + encodeURIComponent(image) : "";
+        let timing = null;
+        try {
+          const data = await Promise.race([
+            Spicetify.CosmosAsync.get("https://spclient.wg.spotify.com/color-lyrics/v2/track/" + tid + path + "?format=json&vocalRemoval=false"),
+            new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))
+          ]);
+          if ([401, 403, 429].includes(Number(data?.code ?? data?.status))) lyricCooldown = true;
+          timing = T.intervals(data?.lyrics, t.duration?.milliseconds);
+        } catch (e) {
+          if ([401, 403, 429].includes(Number(e?.status ?? e?.code))) lyricCooldown = true;
+        }
+        lyricMem.set(t.uri, timing);
+        if (Array.isArray(timing)) freshLyrics["lyr:" + tid] = timing;
+        lyricInFlight.delete(t.uri);
+        return timing;
+      })();
+      lyricInFlight.set(t.uri, p);
+      return p;
     }
     const rows = [];
     let autoCancelled = false;
+    const totalPairs = Math.max(0, items.length - 1);
     const scan = autoApply ? {
       cancelled: () => autoCancelled,
       update: (done, total) => WayfinderUI.progress(uri, "Tuning DJ transitions", `Scanning ${done} / ${total}`, total ? Math.round(done / total * 100) : null, { onCancel: () => { autoCancelled = true; } }),
       close: () => WayfinderUI.clear(uri)
     } : WayfinderUI.scanStatus();
+    let cursor = 0;
+    let done = 0;
+    let rateLimitErr = null;
     try {
       api.invalidateTransitionCache(uri);
-      for (let i = 0; i < items.length - 1; i++) {
-        if (scan.cancelled()) return 0;
-        scan.update(i + 1, items.length - 1, rows.length);
-        const a = withAudio(items[i]), b = withAudio(items[i + 1]);
-        if (!supported(a) || !supported(b) || !a.duration?.milliseconds || !b.duration?.milliseconds) {
-          stats.unavailable++;
-          continue;
-        }
-        if (i) await new Promise((resolve) => setTimeout(resolve, 220));
-        if (scan.cancelled()) return;
-        const ctx = T.context(a, b);
-        let current;
-        try {
-          if (await api.getCustomTransitionForTrackPair(uri, a.uri, b.uri, ctx)) {
-            stats.custom++;
+      const worker = async () => {
+        while (cursor < totalPairs && !scan.cancelled() && !rateLimitErr) {
+          const i = cursor++;
+          const a = withAudio(items[i]), b = withAudio(items[i + 1]);
+          if (!supported(a) || !supported(b) || !a.duration?.milliseconds || !b.duration?.milliseconds) {
+            stats.unavailable++;
+            scan.update(++done, totalPairs, rows.length);
             continue;
           }
-          current = await api.getComposedTransitionForTrackPair(uri, a.uri, b.uri, ctx);
-        } catch (e) {
-          if (limited(e)) throw e;
-          stats.unavailable++;
-          continue;
-        }
-        const o = current?.overlap;
-        const base = T.recipe(current, a, b, o?.startBMs < 0 ? { ...o, startBMs: 0 } : o);
-        if (!base) {
-          stats.unavailable++;
-          continue;
-        }
-        const A = await vocals(a), B = await vocals(b);
-        if (!A || !B) stats.missing++;
-        const choices = [];
-        if (T.needsAttention(a, b, current.overlap, A, B) && api.getAutoTransitionCandidatesForTrackPair) {
-          let pair;
+          const ctx = T.context(a, b);
+          let current;
+          let A = null, B = null;
           try {
-            pair = await api.getAutoTransitionCandidatesForTrackPair(a.uri, b.uri, ctx);
+            const guardRpc = (p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))]);
+            if (await guardRpc(api.getCustomTransitionForTrackPair(uri, a.uri, b.uri, ctx))) {
+              stats.custom++;
+              scan.update(++done, totalPairs, rows.length);
+              continue;
+            }
+            [current, A, B] = await Promise.all([
+              guardRpc(api.getComposedTransitionForTrackPair(uri, a.uri, b.uri, ctx)),
+              vocals(a),
+              vocals(b)
+            ]);
           } catch (e) {
-            if (limited(e)) throw e;
+            if (limited(e)) {
+              rateLimitErr = e;
+              return;
+            }
+            stats.unavailable++;
+            scan.update(++done, totalPairs, rows.length);
+            continue;
           }
-          if (pair?.autoTransition) choices.push(pair.autoTransition);
-          if (pair?.beatmatchedCandidate && pair.beatmatchOverrideAllowed !== false) choices.push(pair.beatmatchedCandidate);
+          if (scan.cancelled() || rateLimitErr) return;
+          const o = current?.overlap;
+          const base = T.recipe(current, a, b, o?.startBMs < 0 ? { ...o, startBMs: 0 } : o);
+          if (!base) {
+            stats.unavailable++;
+            scan.update(++done, totalPairs, rows.length);
+            continue;
+          }
+          if (!A || !B) stats.missing++;
+          const choices = [];
+          if (T.needsAttention(a, b, current.overlap, A, B) && api.getAutoTransitionCandidatesForTrackPair) {
+            try {
+              const pair = await Promise.race([
+                api.getAutoTransitionCandidatesForTrackPair(a.uri, b.uri, ctx),
+                new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))
+              ]);
+              if (pair?.autoTransition) choices.push(pair.autoTransition);
+              if (pair?.beatmatchedCandidate && pair.beatmatchOverrideAllowed !== false) choices.push(pair.beatmatchedCandidate);
+            } catch (e) {
+              if (limited(e)) {
+                rateLimitErr = e;
+                return;
+              }
+            }
+          }
+          if (scan.cancelled() || rateLimitErr) return;
+          const candidate = T.plan(a, b, current, choices, A, B, { styles: stats.styles });
+          const proposed = stats.max > 0 && candidate?.transition.overlap.durationMs > stats.max ? null : candidate;
+          const activeTransition = proposed?.transition || base;
+          const recommendedStyle = proposed?.recommendedStyle || T.recommendStyle?.(a, b, activeTransition.overlap, T.clashMs(activeTransition.overlap, A, B), stats.styles) || null;
+          rows.push({
+            a,
+            b,
+            index: i,
+            current,
+            base,
+            transition: base,
+            choices,
+            linesA: A,
+            linesB: B,
+            ...proposed,
+            recommendedStyle,
+            suggested: proposed?.transition,
+            selected: !!proposed
+          });
+          scan.update(++done, totalPairs, rows.length);
         }
-        const candidate = T.plan(a, b, current, choices, A, B, { styles: stats.styles });
-        const proposed = stats.max > 0 && candidate?.transition.overlap.durationMs > stats.max ? null : candidate;
-        const activeTransition = proposed?.transition || base;
-        const recommendedStyle = proposed?.recommendedStyle || T.recommendStyle?.(a, b, activeTransition.overlap, T.clashMs(activeTransition.overlap, A, B), stats.styles) || null;
-        if (scan.cancelled()) return;
-        rows.push({
-          a,
-          b,
-          index: i,
-          current,
-          base,
-          transition: base,
-          choices,
-          linesA: A,
-          linesB: B,
-          ...proposed,
-          recommendedStyle,
-          suggested: proposed?.transition,
-          selected: !!proposed
-        });
-      }
+      };
+      await Promise.all(Array.from({ length: Math.min(8, totalPairs) }, () => worker()));
+      if (rateLimitErr) throw rateLimitErr;
+      if (scan.cancelled()) return 0;
     } finally {
       scan.close();
+      if (Object.keys(freshLyrics).length) {
+        cachePut(freshLyrics).catch(() => {});
+      }
     }
+    rows.sort((x, y) => x.index - y.index);
     if (!rows.length) {
-      if (autoApply) return 0;
+      if (autoApply) {
+        if (notify) say("All transitions already look clean.");
+        return 0;
+      }
       throw Error("No editable Auto transitions found. Existing custom transitions were preserved.");
     }
     let savedTotal = 0;
-    const onSave = async (batch, onProgress) => {
-      const count = await T.save(api, uri, batch, read, onProgress);
+    const onSave = async (batch, onProgress, saveOpts) => {
+      const count = await T.save(api, uri, batch, read, onProgress, saveOpts);
       savedTotal += count;
       return count;
     };
@@ -649,13 +703,36 @@ export async function initExtension({
       const proposedRows = rows.filter((r) => r.suggested).map((r) => ({ ...r, transition: r.suggested }));
       const safeBatch = [];
       for (const row of proposedRows) {
-        if (!T.collision([...safeBatch, row])) safeBatch.push(row);
+        const prev = safeBatch.at(-1);
+        if (!prev || prev.index + 1 !== row.index || !T.collision([prev, row])) safeBatch.push(row);
       }
-      if (!safeBatch.length) return 0;
+      if (!safeBatch.length) {
+        if (notify) say("All transitions already look clean.");
+        return 0;
+      }
+      const saveAc = typeof AbortController === "function" ? new AbortController() : null;
+      const saveCancelOpts = saveAc ? { onCancel: () => saveAc.abort() } : void 0;
+      const saveStart = Date.now();
+      const formatEta = (doneCount, totalCount, info) => {
+        const skippedSuffix = info?.skipped ? ` · ${info.skipped} skipped` : "";
+        if (doneCount < 3 || doneCount >= totalCount) return `${doneCount} / ${totalCount}${skippedSuffix}`;
+        const remainSec = Math.max(1, Math.round((Date.now() - saveStart) / doneCount * (totalCount - doneCount) / 1e3));
+        const eta = remainSec >= 60 ? `~${Math.floor(remainSec / 60)}m ${remainSec % 60}s left` : `~${remainSec}s left`;
+        return `${doneCount} / ${totalCount} · ${eta}${skippedSuffix}`;
+      };
       try {
-        await onSave(safeBatch, (n, total) => WayfinderUI.progress(uri, "Applying DJ transitions", `${n} / ${total}`, total ? Math.round(n / total * 100) : null));
+        WayfinderUI.progress(uri, "Applying DJ transitions", `0 / ${safeBatch.length}`, 0, saveCancelOpts);
+        await onSave(
+          safeBatch,
+          (n, total, info) => WayfinderUI.progress(uri, "Applying DJ transitions", formatEta(n, total, info), total ? Math.round(n / total * 100) : null, saveCancelOpts),
+          { fast: true, signal: saveAc?.signal }
+        );
       } finally {
         WayfinderUI.clear(uri);
+        log("auto-tune save", { saved: savedTotal, total: safeBatch.length, ms: Date.now() - saveStart });
+      }
+      if (notify && savedTotal > 0) {
+        say(`Auto-tuned ${savedTotal} transition${savedTotal === 1 ? "" : "s"}. Playlist order unchanged.`);
       }
       return savedTotal;
     }
@@ -698,6 +775,11 @@ export async function initExtension({
     new Item("Find matching tracks", (uris) => openCrawler(uris)),
     new Item("Add to seed tray", (uris) => addToTray(uris)),
     new Item("Open seed tray", () => openCrawler([])),
+    new Item(
+      "Auto-tune transitions",
+      ([uri]) => playlists.run(uri, () => tuneTransitions(uri, { autoApply: true, notify: true })),
+      ([uri]) => URI.isPlaylistV1OrV2(uri)
+    ),
     new Item(
       "Tune transitions",
       ([uri]) => playlists.run(uri, () => tuneTransitions(uri)),
