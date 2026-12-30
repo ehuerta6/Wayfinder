@@ -1,10 +1,16 @@
 # How Wayfinder orders a playlist
 
+[User guide](guide.md) · [Data pipeline](#data-pipeline) · [Scoring](#ordering-and-transition-advice) · [Discovery](#discovery) · [Playlist writes](#output-and-safe-in-place-editing)
+
 ## Data pipeline
 
-- **Mix extensions (`trackExtensions: [28, 218, 219, 222]`)**: Wayfinder requests `CUEPOINTS` (`28`, providing `best_fade_in` / `best_fade_out`), `VOCAL_ACTIVITY` (`218`), `MIXABILITY` (`219`), and `AUDIO_ATTRIBUTES_V2` (`222`) from `PlaylistAPI` (falling back to `[222]` if a client rejects the extra extensions).
-- **Full Spotify audio features + local cache**: Wayfinder fetches Spotify's internal `audio-attributes/v1/audio-features/{id}` endpoint with concurrency capped at `4` per request group, `Retry-After` exponential backoff on HTTP `429`, and persistent **IndexedDB caching** (`dj-mix-audio-cache`, with an in-memory fallback). It extracts `energy`, `danceability`, `valence`, `acousticness`, `instrumentalness`, `speechiness`, `loudness`, `liveness`, `time_signature`, `durationMs`, release `year`, `album`, and all `artistIds`.
-- **No silent degradation**: For five or more unique tracks, if audio features fail to load for more than 30% of them, Wayfinder shows a warning toast. Tracks with missing energy stay `null` (they are never forced to `0.5`), and keys are tagged with `keySource` (`"v2"` vs `"v1"`) so cross-engine comparisons are damped.
+[The playlist reader](../src/playlist.js) requests `trackExtensions: [28, 218, 219, 222]` from `PlaylistAPI`. These return `CUEPOINTS` (including `best_fade_in` and `best_fade_out`), `VOCAL_ACTIVITY`, `MIXABILITY` and `AUDIO_ATTRIBUTES_V2`, respectively. If the request fails, it retries with `[222]` alone.
+
+[The extension](../src/extension.js) also fetches Spotify’s internal `audio-attributes/v1/audio-features/{id}` endpoint. Each request group has up to four workers. On HTTP 429, the client uses exponential backoff and respects `Retry-After`. It caches results in IndexedDB (`dj-mix-audio-cache`) with an in-memory fallback.
+
+Track records combine `energy`, `danceability`, `valence`, `acousticness`, `instrumentalness`, `speechiness`, `loudness`, `liveness` and `time_signature` with `durationMs`, release `year`, `album` and all `artistIds`. Missing energy stays `null`. The scorer gives less weight to comparisons between keys from different sources (`keySource` values `"v2"` and `"v1"`).
+
+For five or more unique tracks, Wayfinder shows a warning if more than 30% of feature lookups fail.
 
 ## Ordering and transition advice
 
@@ -34,18 +40,16 @@ The crawler measures a shortlist before following credits and discounts incomple
 
 Tight requires at least three shared audio fields with a single seed and a nearest-reference score of at least 0.80. Balanced and Deep Cuts reject known mismatches against both the cluster and individual references. With inadequate audio they can rely on graph evidence. The displayed audio coverage counts selected tracks with three or more audio fields, excluding year.
 
-## Output & safe in-place editing
+## Output and safe in-place editing
 
-Both modes pass the same supported tracks to the optimizer. Duplicate URIs share an audio lookup but keep separate indexes. The copy path creates `Wayfinder — <name>` and adds the ordered track URIs in batches of 100 and verifies the full URI sequence.
+Both mix modes pass the same supported tracks to the optimizer. Duplicate URIs share an audio lookup but keep separate indexes. The copy path creates `Wayfinder — <name>`, adds the ordered track URIs in batches of 100 and verifies the full URI sequence.
 
 For an existing playlist, Wayfinder reads metadata and custom order together with `PlaylistAPI.getPlaylist`. It requires `canEditItems`, a loaded playlist, matching lengths, and unique entry UIDs (up to 10,000 entries, rejecting truncation). Supported tracks go back into track slots around episodes and other unsupported entries.
 
-Both modes preview the first three tracks. Changing the energy arc recalculates the order using the same loaded features. Applying is disabled during recalculation. Comparison metrics use only supported tracks and exclude pairs missing the required data. Manual advice skips preserved gaps such as episodes. Tempo jumps counts transitions over 6% after half/double-time matching. Average energy change is the mean absolute difference in composite energy, expressed as a percentage of the full scale. Artist repeats counts tracks sharing an artist with either of the two preceding tracks. A dash means there were no measurable pairs.
+Both modes preview the first three tracks. Changing the energy arc recalculates the order using the same loaded features. Applying is disabled during recalculation. Comparison metrics use only supported tracks and exclude pairs missing the required data. Manual advice skips preserved gaps such as episodes. The tempo metric counts transitions over 6% after half/double-time matching. Average energy change is the mean absolute difference in composite energy, expressed as a percentage of the full scale. The artist metric counts tracks sharing an artist with either of the two preceding tracks. A dash means there were no measurable pairs.
 
-After confirmation, the in-place path validates the UID/URI permutation and re-reads the playlist before any move. It then plans radix-sorted run moves in batches of up to 500 entries using only `PlaylistAPI.move` and verifies every batch against Spotify's live state. Undo and the Year column share the same per-playlist lock and verification checks; only the last successful reorder is retained in memory for undo.
+After confirmation, the in-place path validates the UID/URI permutation and re-reads the playlist before any move. It then plans radix-sorted run moves in batches of up to 500 entries using only `PlaylistAPI.move` and verifies every batch against Spotify's live state. Undo and the Year column share the same per-playlist lock and verification checks. Only the last successful reorder is retained in memory for undo.
 
 ## Verification
 
-Run `bun test` for all suites, including crawler and optimizer regressions. See [verification notes](audit-2026-12-13/review.md).
-- **`tests/core.test.js`**: Camelot mapping, directional/advanced modulations, half/double-time & convex percentage BPM, tempo-over-key hierarchy, null-metadata wormhole immunity, timbre/meter/loudness/vocal clash separation, anti-ping-pong artist/feature spacing, multi-genre pocket chaptering, adaptive energy arcs, missing-energy handling, unmixable quarantine, determinism, and 200-track performance.
-- **`tests/playlist.test.js`**: Mocked Spicetify client testing confirmation UI (`src/ui.js`), feature extraction & memory caching, `>30%` fetch-failure warnings, concurrent-edit rejection, batch verification, undo safety, and Year sorting.
+Run `bun test` for all suites. See [Development and testing](development.md) for focused commands and [the historical review](audit-2026-12-13/review.md) for earlier findings.
