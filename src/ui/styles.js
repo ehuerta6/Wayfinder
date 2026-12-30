@@ -258,11 +258,23 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
   .wayfinder-confirm p{margin:10px 0;font-size:13px}
   .wayfinder-confirm label{margin:8px 0}
 }
+.wayfinder-preview{width:min(620px,calc(100vw - 32px))}
+.wayfinder-preview-meta{margin:4px 0 10px;color:#b3b3b3;font-size:12px}
+.wayfinder-preview-list{list-style:none;margin:10px 0 14px;padding:0;max-height:min(48vh,360px);overflow-y:auto;border:1px solid #2b2b2b;border-radius:10px;background:#161616}
+.wayfinder-preview-item{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid #222}
+.wayfinder-preview-item:last-child{border-bottom:0}
+.wayfinder-preview-item input[type=checkbox]{width:16px;height:16px;margin:0;flex:0 0 auto;accent-color:#1db954}
+.wayfinder-preview-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+.wayfinder-preview-info strong{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fff}
+.wayfinder-preview-info small{font-size:11px;color:#a7a7a7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wayfinder-preview-badges{display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex:0 0 auto}
+.wayfinder-preview-badges small{font-size:11px;color:#a7a7a7}
+.wayfinder-why-pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(29,185,84,.14);color:#6ee7a0;border:1px solid rgba(29,185,84,.28);white-space:nowrap}
 `;
 
 export function injectStyles(doc = document) {
   const style = doc.createElement("style");
   style.textContent = UI_CSS;
-  doc.head.append(style);
+  doc.head?.append(style);
   return style;
 }

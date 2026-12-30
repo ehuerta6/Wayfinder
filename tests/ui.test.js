@@ -158,3 +158,47 @@ test("crawlerModal defaults playlist name to Wayfinder branding and resolves con
     expect(cfg.seeds).toHaveLength(1);
   });
 });
+
+test("crawlerPreviewModal shows match explanations, lets users uncheck tracks, and supports Try Balanced", async () => {
+  await withDom(async (win) => {
+    const ui = createUI();
+    const cfg = { name: "Wayfinder — Night", targetSize: 10, mode: "tight" };
+    const result = {
+      tracks: [
+        { uri: "spotify:track:s1", title: "Seed One", artists: ["Artist A"], bpm: 124 },
+        { uri: "spotify:track:d1", title: "Discovered One", artists: ["Artist B"], bpm: 125 },
+      ],
+      explanations: {
+        "spotify:track:s1": { label: "Seed", signals: ["Seed"], vibePct: 100, round: 0, isSeed: true },
+        "spotify:track:d1": { label: "Shared producer · 92% vibe", signals: ["Shared producer"], vibePct: 92, round: 1, isSeed: false },
+      },
+      stats: { mode: "tight", audioCoverage: 1 },
+    };
+
+    const p1 = ui.crawlerPreviewModal(cfg, result, { offerBalanced: true });
+    const dialog1 = win.document.body.querySelector("dialog.wayfinder-preview");
+    expect(dialog1).not.toBeNull();
+    expect(dialog1.textContent).toContain("Shared producer · 92% vibe");
+
+    // Uncheck first track and confirm only the second track is returned
+    const checkboxes = dialog1.querySelectorAll('input[type="checkbox"]');
+    expect(checkboxes.length).toBe(2);
+    checkboxes[0].checked = false;
+    checkboxes[0].onchange();
+    const createBtn = dialog1.querySelector(".wayfinder-preview-create");
+    expect(createBtn.textContent).toBe("Create playlist (1)");
+    createBtn.click();
+
+    const out1 = await p1;
+    expect(out1.action).toBe("create");
+    expect(out1.tracks.map((t) => t.uri)).toEqual(["spotify:track:d1"]);
+
+    // Verify Try Balanced button returns balanced action
+    const p2 = ui.crawlerPreviewModal(cfg, result, { offerBalanced: true });
+    const dialog2 = win.document.body.querySelector("dialog.wayfinder-preview");
+    const balBtn = [...dialog2.querySelectorAll("footer button")].find((b) => b.textContent === "Try Balanced");
+    expect(balBtn).toBeDefined();
+    balBtn.click();
+    expect(await p2).toEqual({ action: "balanced" });
+  });
+});

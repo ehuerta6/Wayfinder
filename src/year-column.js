@@ -169,11 +169,25 @@ export async function initYearColumn({ WayfinderPlaylist, WayfinderUI, skipMount
     if (rules.size) { rules.clear(); writeRules(); }
   }
 
-  let timer = null, busy = false;
+  let timer = null, refreshTimer = null, pendingForce = false, busy = false, observer = null;
   function refresh(force) {
     if (busy) return;
     busy = true;
-    try { refreshNow(force); } finally { busy = false; }
+    try { refreshNow(force); }
+    finally {
+      observer?.takeRecords?.();
+      busy = false;
+    }
+  }
+  function scheduleRefresh(force = false, delay = 100) {
+    pendingForce = pendingForce || force;
+    if (refreshTimer) return;
+    refreshTimer = setTimeout(() => {
+      const f = pendingForce;
+      refreshTimer = null;
+      pendingForce = false;
+      refresh(f);
+    }, delay);
   }
   function refreshNow(force) {
     const uri = playlistUri();
@@ -193,20 +207,26 @@ export async function initYearColumn({ WayfinderPlaylist, WayfinderUI, skipMount
   if (skipMount) return { sortByYear };
   const sheet = document.createElement("style");
   sheet.textContent = BASE_CSS;
-  document.head.appendChild(sheet);
-  // Only react to changes inside track lists; ignore our own year cells
-  new MutationObserver((muts) => {
+  document.head?.appendChild(sheet);
+  const isYearNode = (n) => n?.nodeType === 1 && (n.classList?.contains("wayfinder-year") || Boolean(n.closest?.(".wayfinder-year")));
+  // Only react to changes inside track lists; ignore our own year cells and debounce bursts
+  observer = new MutationObserver((muts) => {
+    if (busy || !playlistUri()) return;
     for (const m of muts) {
       const t = /** @type {any} */ (m.target);
-      if (t.nodeType !== 1 || t.closest?.(".wayfinder-year")) continue;
+      if (t.nodeType !== 1 || isYearNode(t)) continue;
+      const touched = [...m.addedNodes, ...m.removedNodes];
+      if (touched.length && touched.every(isYearNode)) continue;
       if (t.closest?.('[role="grid"]') || [...m.addedNodes].some((/** @type {any} */ n) => n.nodeType === 1 && (n.matches?.('[role="grid"], .main-trackList-trackListRow, .main-trackList-trackListHeaderRow') || n.querySelector?.(".main-trackList-trackListHeaderRow")))) {
-        refresh(false);
+        scheduleRefresh(false, 100);
         return;
       }
     }
-  }).observe(document.body, { childList: true, subtree: true });
-  window.addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(() => refresh(true), 200); });
-  Platform.History.listen(() => setTimeout(() => refresh(true), 300));
-  refresh(true);
+  });
+  const obsRoot = document.querySelector(".Root__main-view") || document.body;
+  if (obsRoot) observer.observe(obsRoot, { childList: true, subtree: true });
+  window.addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(() => scheduleRefresh(true, 0), 200); });
+  Platform.History.listen(() => scheduleRefresh(true, 300));
+  scheduleRefresh(true, 0);
   return { sortByYear };
 }

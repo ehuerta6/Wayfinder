@@ -57,7 +57,7 @@ SOFTWARE.
   // src/core.js
   var require_core = __commonJS({
     "src/core.js"(exports, module) {
-      var WayfinderCore3 = /* @__PURE__ */ (() => {
+      function buildWayfinderCore() {
         const num = (x) => typeof x === "number" && Number.isFinite(x);
         const clip = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
         const ramp = (x, lo, hi) => clip((x - lo) / (hi - lo), 0, 1);
@@ -3077,7 +3077,8 @@ SOFTWARE.
           analyzeTransitions,
           check
         };
-      })();
+      }
+      var WayfinderCore3 = Object.assign(buildWayfinderCore(), { _factory: buildWayfinderCore });
       if (typeof module !== "undefined") module.exports = WayfinderCore3;
     }
   });
@@ -4013,6 +4014,7 @@ SOFTWARE.
                 triangles,
                 inSeedHood: isSeedArt || inSeedHood,
                 distinctTypes,
+                pathTypes: pTypes ? [...pTypes] : [],
                 inDeg: node.inDeg
               });
             }
@@ -4336,6 +4338,35 @@ SOFTWARE.
           if (!opts.strictDiversity && picked.length < needed && discoveryPool.length > picked.length) {
             picked = selectMMR(discoveryPool, needed, options);
           }
+          const SIGNAL_LABELS = [
+            ["producer", "Shared producer"],
+            ["writer", "Shared writer"],
+            ["imprint_label", "Indie label"],
+            ["album_sibling", "Album sibling"],
+            ["track_sim", "Similar track"],
+            ["related_artist", "Same scene"],
+            ["featured_artist", "Collaborator"],
+            ["primary_artist", "Seed artist"]
+          ];
+          const explainPick = (p) => {
+            const raw = new Set(p.pathTypes || []);
+            const signals = [];
+            for (const [key, label2] of SIGNAL_LABELS) {
+              if (raw.has(key)) signals.push(label2);
+              if (signals.length >= 2) break;
+            }
+            if (!signals.length) signals.push(p.inSeedHood ? "Same scene" : "Graph match");
+            const vibePct = fin(p.vibeGate) ? Math.round(clamp(p.vibeGate, 0, 1) * 100) : null;
+            const label = vibePct != null ? `${signals[0]} \xB7 ${vibePct}% vibe` : signals[0];
+            return { label, signals, vibePct, round: p.round || 1, isSeed: false };
+          };
+          const explanations = /* @__PURE__ */ Object.create(null);
+          for (const st of finalSeedTracks) {
+            if (st?.uri) explanations[st.uri] = { label: "Seed", signals: ["Seed"], vibePct: 100, round: 0, isSeed: true };
+          }
+          for (const p of picked) {
+            if (p.track?.uri && !explanations[p.track.uri]) explanations[p.track.uri] = explainPick(p);
+          }
           const tracks = [...finalSeedTracks, ...picked.map((p) => p.track)];
           const roundBreakdown = { 0: finalSeedTracks.length, 1: 0, 2: 0, 3: 0, 4: 0 };
           for (const p of picked) {
@@ -4344,6 +4375,7 @@ SOFTWARE.
           }
           return {
             tracks,
+            explanations,
             vibeModel,
             stats: {
               mode,
@@ -5637,11 +5669,23 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
   .wayfinder-confirm p{margin:10px 0;font-size:13px}
   .wayfinder-confirm label{margin:8px 0}
 }
+.wayfinder-preview{width:min(620px,calc(100vw - 32px))}
+.wayfinder-preview-meta{margin:4px 0 10px;color:#b3b3b3;font-size:12px}
+.wayfinder-preview-list{list-style:none;margin:10px 0 14px;padding:0;max-height:min(48vh,360px);overflow-y:auto;border:1px solid #2b2b2b;border-radius:10px;background:#161616}
+.wayfinder-preview-item{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid #222}
+.wayfinder-preview-item:last-child{border-bottom:0}
+.wayfinder-preview-item input[type=checkbox]{width:16px;height:16px;margin:0;flex:0 0 auto;accent-color:#1db954}
+.wayfinder-preview-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+.wayfinder-preview-info strong{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fff}
+.wayfinder-preview-info small{font-size:11px;color:#a7a7a7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wayfinder-preview-badges{display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex:0 0 auto}
+.wayfinder-preview-badges small{font-size:11px;color:#a7a7a7}
+.wayfinder-why-pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(29,185,84,.14);color:#6ee7a0;border:1px solid rgba(29,185,84,.28);white-space:nowrap}
 `;
   function injectStyles(doc = document) {
     const style = doc.createElement("style");
     style.textContent = UI_CSS;
-    doc.head.append(style);
+    doc.head?.append(style);
     return style;
   }
 
@@ -6579,6 +6623,104 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     });
   }
 
+  // src/ui/crawler-preview-modal.js
+  function createCrawlerPreviewModal(WayfinderCore3) {
+    return function crawlerPreviewModal(cfg, result, { offerBalanced = false, subtitle = "" } = {}) {
+      const tracks = result?.tracks || [];
+      const explanations = result?.explanations || {};
+      const stats = result?.stats || {};
+      const dialog = element("dialog", "", "wayfinder-confirm wayfinder-preview");
+      dialog.setAttribute("aria-label", "Review discovered tracks");
+      const brand = element("div", "", "wayfinder-brand");
+      brand.append(element("i", "", "wayfinder-mark"), element("span", "Wayfinder \xB7 Review Discovered Tracks"));
+      const audioPct = Number.isFinite(stats.audioCoverage) ? `${Math.round(stats.audioCoverage * 100)}% audio` : "";
+      const metaParts = [
+        `${tracks.length} of ${cfg.targetSize ?? tracks.length} tracks`,
+        stats.mode ? String(stats.mode) : cfg.mode || "",
+        audioPct,
+        subtitle
+      ].filter(Boolean);
+      const summary = element("p", metaParts.join(" \xB7 "), "wayfinder-preview-meta");
+      const nameRow = element("label", "Playlist name");
+      const nameInput = element("input");
+      nameInput.type = "text";
+      nameInput.value = cfg.name || "Wayfinder \u2014 Discovery";
+      nameRow.append(nameInput);
+      const selected = new Set(tracks.map((_, i) => i));
+      const list = element("ul", "", "wayfinder-preview-list");
+      const createBtn = element("button", "", "wayfinder-preview-create");
+      const updateCount = () => {
+        createBtn.textContent = `Create playlist (${selected.size})`;
+        createBtn.disabled = selected.size === 0;
+      };
+      tracks.forEach((tr, idx) => {
+        const li = element("li", "", "wayfinder-preview-item");
+        const cb = element("input");
+        cb.type = "checkbox";
+        cb.checked = true;
+        cb.setAttribute("aria-label", tr.title || tr.uri || `Track ${idx + 1}`);
+        cb.onchange = () => {
+          if (cb.checked) selected.add(idx);
+          else selected.delete(idx);
+          updateCount();
+        };
+        const info = element("div", "", "wayfinder-preview-info");
+        info.append(
+          element("strong", tr.title || tr.uri || "Unknown track"),
+          element("small", (tr.artists || []).join(", ") || "")
+        );
+        const meta = element("div", "", "wayfinder-preview-badges");
+        const why = explanations[tr.uri]?.label || "";
+        if (why) meta.append(element("span", why, "wayfinder-why-pill"));
+        const cam = tr.cam ? WayfinderCore3?.camStr?.(tr.cam) : "";
+        const bpm = Number.isFinite(tr.bpm) ? `${Math.round(tr.bpm)} BPM` : "";
+        const tech = [bpm, cam].filter(Boolean).join(" \xB7 ");
+        if (tech) meta.append(element("small", tech));
+        li.append(cb, info, meta);
+        list.append(li);
+      });
+      const cancelBtn = element("button", "Cancel");
+      const footer = element("footer");
+      footer.append(cancelBtn);
+      let balancedBtn = null;
+      if (offerBalanced) {
+        balancedBtn = element("button", "Try Balanced");
+        footer.append(balancedBtn);
+      }
+      footer.append(createBtn);
+      updateCount();
+      dialog.append(brand, summary, nameRow, list, footer);
+      document.body.append(dialog);
+      return new Promise((resolve) => {
+        let outcome = null;
+        cancelBtn.onclick = () => {
+          outcome = null;
+          dialog.close("cancel");
+        };
+        if (balancedBtn) {
+          balancedBtn.onclick = () => {
+            outcome = { action: "balanced" };
+            dialog.close("balanced");
+          };
+        }
+        createBtn.onclick = () => {
+          const pickedTracks = tracks.filter((_, i) => selected.has(i));
+          outcome = {
+            action: "create",
+            name: nameInput.value.trim() || cfg.name || "Wayfinder \u2014 Discovery",
+            tracks: pickedTracks
+          };
+          dialog.close("apply");
+        };
+        dialog.onclose = () => {
+          dialog.remove();
+          resolve(outcome);
+        };
+        dialog.showModal();
+      });
+    };
+  }
+
   // src/ui/tune-modal.js
   function createTuneModal(WayfinderTransitions3) {
     return function tune(rows, stats, api, uri, onSave) {
@@ -7098,6 +7240,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       confirm: createConfirmModal(Core),
       filterModal: createFilterModal(Core, Filter),
       crawlerModal,
+      crawlerPreviewModal: createCrawlerPreviewModal(Core),
       tune: createTuneModal(Transitions),
       ...hud
     };
@@ -8039,7 +8182,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         onCrawlHere: () => openCrawler([uri]),
         onAddTray: async () => {
           await addToTray([uri]);
-          syncBarAndHub();
+          refreshOpenHub();
         },
         onOpenTray: () => openCrawler([])
       };
@@ -8061,14 +8204,31 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         return null;
       }
     }
+    let hubReqSeq = 0;
+    async function refreshOpenHub() {
+      if (!WayfinderUI2.isHubOpen?.()) return;
+      const uri = activePlaylistUri();
+      const seq = ++hubReqSeq;
+      const meta = uri ? await loadHubMeta(uri) : null;
+      if (seq === hubReqSeq && activePlaylistUri() === uri && WayfinderUI2.isHubOpen?.()) {
+        WayfinderUI2.refreshHub?.(makeHubContext(uri, meta));
+      }
+    }
     async function openHub(preferredTab) {
       const uri = activePlaylistUri();
       WayfinderUI2.toggleHub?.(makeHubContext(uri), preferredTab);
-      if (!uri) return;
+      if (!uri || !WayfinderUI2.isHubOpen?.()) return;
+      const seq = ++hubReqSeq;
       const meta = await loadHubMeta(uri);
-      if (activePlaylistUri() === uri) {
+      if (seq === hubReqSeq && activePlaylistUri() === uri && WayfinderUI2.isHubOpen?.()) {
         WayfinderUI2.refreshHub?.(makeHubContext(uri, meta));
       }
+    }
+    function isOwnNode(node) {
+      if (!node || node.nodeType !== 1) return false;
+      return Boolean(
+        node.classList?.contains("wayfinder-hub") || node.classList?.contains("wayfinder-stack") || node.classList?.contains("wayfinder-bar-btn") || node.classList?.contains("wayfinder-year") || node.closest?.(".wayfinder-hub, .wayfinder-stack, .wayfinder-confirm, .wayfinder-year")
+      );
     }
     function syncBarAndHub() {
       if (typeof document.querySelector !== "function") return;
@@ -8100,13 +8260,8 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
           /** @type {HTMLElement | null} */
           btn.querySelector(".wayfinder-bar-dot")
         );
-        if (dot) dot.style.display = playlists.canResume(uri) ? "" : "none";
-      }
-      if (WayfinderUI2.isHubOpen?.()) {
-        loadHubMeta(uri).then((meta) => {
-          if (activePlaylistUri() === uri && WayfinderUI2.isHubOpen?.()) WayfinderUI2.refreshHub?.(makeHubContext(uri, meta));
-        }).catch(() => {
-        });
+        const wantDisplay = playlists.canResume(uri) ? "" : "none";
+        if (dot && dot.style.display !== wantDisplay) dot.style.display = wantDisplay;
       }
     }
     if (typeof MutationObserver === "function" && typeof document.querySelector === "function") {
@@ -8116,17 +8271,134 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         barTimer = setTimeout(() => {
           barTimer = null;
           syncBarAndHub();
-        }, 180);
+        }, 250);
       };
-      const obs = new MutationObserver(scheduleBar);
-      if (document.body) obs.observe(document.body, { childList: true, subtree: true });
+      const obs = new MutationObserver((muts) => {
+        const uri = activePlaylistUri();
+        if (!uri) return;
+        if (Array.isArray(muts) && muts.length) {
+          const relevant = muts.some((m) => {
+            if (isOwnNode(m.target)) return false;
+            const touched = [...m.addedNodes || [], ...m.removedNodes || []];
+            if (touched.length && touched.every(isOwnNode)) return false;
+            return true;
+          });
+          if (!relevant) return;
+        }
+        const bar = document.querySelector('[data-testid="action-bar-row"]');
+        if (bar && bar.querySelector(".wayfinder-bar-btn")) return;
+        scheduleBar();
+      });
+      const target = document.querySelector(".Root__main-view") || document.body;
+      if (target) obs.observe(target, { childList: true, subtree: true });
       Platform.History?.listen?.(() => {
         WayfinderUI2.closeHub?.();
         scheduleBar();
       });
       scheduleBar();
     }
-    return { activePlaylistUri, makeHubContext, loadHubMeta, openHub, syncBarAndHub };
+    return { activePlaylistUri, makeHubContext, loadHubMeta, openHub, syncBarAndHub, refreshOpenHub };
+  }
+
+  // src/extension/order-worker.js
+  function createOrderRunner(Core, { workerThreshold = 150 } = {}) {
+    let workerSupported = true;
+    let jobCounter = 0;
+    function makeAbortError() {
+      const err = Error("Cancelled");
+      err.name = "AbortError";
+      return err;
+    }
+    async function runInWorker(tracks, opts) {
+      const signal = opts?.signal || null;
+      if (signal?.aborted) throw makeAbortError();
+      const factorySrc = Core._factory.toString();
+      const workerCode = `
+      const Core = (${factorySrc})();
+      self.onmessage = async (ev) => {
+        const { id, tracks, opts } = ev.data;
+        try {
+          const order = await Core.order(tracks, opts);
+          self.postMessage({ id, ok: true, order });
+        } catch (err) {
+          self.postMessage({ id, ok: false, error: err?.message || String(err) });
+        }
+      };
+    `;
+      const blob = new Blob([workerCode], { type: "application/javascript" });
+      const url = URL.createObjectURL(blob);
+      let worker = null;
+      try {
+        worker = new Worker(url);
+      } catch {
+        URL.revokeObjectURL(url);
+        workerSupported = false;
+        return null;
+      }
+      const id = ++jobCounter;
+      const { signal: _ignored, ...serializableOpts } = opts || {};
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => {
+          if (signal) signal.removeEventListener?.("abort", onAbort);
+          try {
+            worker?.terminate();
+          } catch {
+          }
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+          }
+        };
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(makeAbortError());
+        };
+        if (signal) {
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener?.("abort", onAbort, { once: true });
+        }
+        worker.onmessage = (ev) => {
+          if (settled || ev?.data?.id !== id) return;
+          settled = true;
+          cleanup();
+          if (ev.data.ok && Array.isArray(ev.data.order)) resolve(ev.data.order);
+          else reject(Error(ev.data.error || "Worker ordering failed"));
+        };
+        worker.onerror = () => {
+          if (settled) return;
+          settled = true;
+          workerSupported = false;
+          cleanup();
+          resolve(null);
+        };
+        try {
+          worker.postMessage({ id, tracks, opts: serializableOpts });
+        } catch {
+          if (!settled) {
+            settled = true;
+            workerSupported = false;
+            cleanup();
+            resolve(null);
+          }
+        }
+      });
+    }
+    async function runOrder(tracks, opts = {}) {
+      const canUseWorker = workerSupported && Array.isArray(tracks) && tracks.length >= workerThreshold && typeof Core?._factory === "function" && typeof Worker === "function" && typeof Blob === "function" && typeof URL?.createObjectURL === "function";
+      if (canUseWorker) {
+        const workerResult = await runInWorker(tracks, opts);
+        if (Array.isArray(workerResult)) return workerResult;
+      }
+      if (opts?.signal?.aborted) throw makeAbortError();
+      return Core.order(tracks, opts);
+    }
+    return { runOrder };
   }
 
   // src/extension/index.js
@@ -8147,6 +8419,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     const playlists = WayfinderPlaylist2;
     const say = (msg, isError = false) => Spicetify.showNotification(`Wayfinder: ${msg}`, isError);
     const log = (...a) => console.log("[Wayfinder]", ...a);
+    const { runOrder } = createOrderRunner(Core);
     const { cacheGet, cachePut, creditsCache } = createCache();
     const {
       token,
@@ -8254,7 +8527,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       }
       const slots = existing ? meta.items.flatMap((item, i) => supported(item) ? [i + 1] : []) : null;
       async function calculate(preset2, groupByVibe = defaultGroupByVibe) {
-        const order2 = await Core.order(tracks, { ...opts, preset: preset2, groupByVibe, dna });
+        const order2 = await runOrder(tracks, { ...opts, preset: preset2, groupByVibe, dna });
         validateOrder(tracks, order2);
         const cues2 = Core.analyzeTransitions(tracks, order2).flatMap((cue) => {
           const i = cue.index;
@@ -8328,6 +8601,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         });
       }
       syncBarAndHub();
+      refreshOpenHub();
       return { newUri, order, tracks, preset, cues, dna, ...report };
     }
     const start = (uri, existing = false, opts = {}) => playlists.run(uri, () => mix(uri, existing, opts));
@@ -8506,8 +8780,26 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
           throw Error(cfg.mode === "tight" ? "No verified matches in Tight. Try Balanced or different seeds." : "No tracks found from those seeds");
         }
         if (!result.stats.discoveries) throw Error("No new matches. Try Balanced or change your seeds.");
-        if (result.tracks.length < cfg.targetSize) {
-          WayfinderUI2.clear(jobKey);
+        WayfinderUI2.clear(jobKey);
+        let playlistName = cfg.name;
+        let finalTracks = result.tracks;
+        const offerBalanced = result.tracks.length < cfg.targetSize && cfg.mode === "tight";
+        if (typeof WayfinderUI2.crawlerPreviewModal === "function") {
+          let preview = await WayfinderUI2.crawlerPreviewModal(cfg, result, { offerBalanced });
+          if (!preview) return;
+          if (preview.action === "balanced") {
+            const wider = await search("balanced");
+            WayfinderUI2.clear(jobKey);
+            const improved = wider.stats.discoveries && wider.tracks.length > result.tracks.length;
+            if (improved) result = wider;
+            const subtitle = improved ? "Balanced" : "Tight \xB7 Balanced found no more tracks";
+            preview = await WayfinderUI2.crawlerPreviewModal(cfg, result, { offerBalanced: false, subtitle });
+            if (!preview || preview.action !== "create") return;
+          }
+          playlistName = preview.name || cfg.name;
+          finalTracks = preview.tracks || [];
+          if (!finalTracks.length) return;
+        } else if (result.tracks.length < cfg.targetSize) {
           const decision = await WayfinderUI2.confirm(
             cfg.name,
             `Create ${result.tracks.length} of ${cfg.targetSize} requested tracks`,
@@ -8524,13 +8816,13 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
             const label = improved ? "Balanced" : "Tight \xB7 Balanced found no more tracks";
             if (!await WayfinderUI2.confirm(cfg.name, `Create ${result.tracks.length} of ${cfg.targetSize} tracks (${label})`, result.tracks.length)) return;
           }
+          finalTracks = result.tracks;
         }
-        let finalTracks = result.tracks;
         let fluidityMsg = "";
-        WayfinderUI2.progress(jobKey, "Creating playlist", cfg.name);
+        WayfinderUI2.progress(jobKey, "Creating playlist", playlistName);
         const requested = finalTracks.map((t) => t.uri);
         const sources = cfg.seeds.filter((s) => s.type === "playlist" && s.uri).map((s) => s.uri);
-        const newUri = await createPlaylist(sources, cfg.name, requested);
+        const newUri = await createPlaylist(sources, playlistName, requested);
         if (cfg.autoMix && finalTracks.length >= 3) {
           WayfinderUI2.progress(jobKey, "Mixing crawled playlist", `Loading Spotify v2 audio data & ordering ${finalTracks.length} tracks\u2026`);
           await new Promise((r) => setTimeout(r, 900));
@@ -8542,7 +8834,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
               if (!matchesCopy(v2Tracks, requested)) throw Error("Incomplete audio metadata read");
               const dna = Core.analyzePlaylist(v2Tracks);
               const groupByVibe = !!(dna && (dna.effectiveVibes >= 2 || dna.mixProfile === "open_format"));
-              const order = await Core.order(v2Tracks, { preset: "auto", groupByVibe, dna });
+              const order = await runOrder(v2Tracks, { preset: "auto", groupByVibe, dna });
               validateOrder(v2Tracks, order);
               const rep = Core.check(v2Tracks, order, { dna });
               const target = order.map((i) => v2Tracks[i]);
@@ -8568,7 +8860,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         const repeats = result.stats.diversityRelaxed ? " \xB7 Repeat limits eased" : "";
         const credits = diagnostics.creditsRequested ? ` \xB7 Credits ${diagnostics.creditsFound}/${diagnostics.creditsRequested}` : "";
         const audio = Math.round(result.stats.audioCoverage * 100);
-        say(`Created "${cfg.name}" \xB7 ${finalTracks.length} tracks \xB7 Audio coverage ${audio}%${expansion}${repeats}${credits}${fluidityMsg}`);
+        say(`Created "${playlistName}" \xB7 ${finalTracks.length} tracks \xB7 Audio coverage ${audio}%${expansion}${repeats}${credits}${fluidityMsg}`);
         log("crawl done", result.stats, adapter.getDiagnostics?.());
         return { newUri, ...result, tracks: finalTracks };
       } catch (e) {
@@ -8723,7 +9015,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       }
       return savedTotal;
     }
-    const { activePlaylistUri, openHub, syncBarAndHub } = createHubController({
+    const { activePlaylistUri, openHub, syncBarAndHub, refreshOpenHub } = createHubController({
       Platform,
       playlists,
       WayfinderUI: WayfinderUI2,
@@ -8939,15 +9231,26 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         writeRules();
       }
     }
-    let timer = null, busy = false;
+    let timer = null, refreshTimer = null, pendingForce = false, busy = false, observer = null;
     function refresh(force) {
       if (busy) return;
       busy = true;
       try {
         refreshNow(force);
       } finally {
+        observer?.takeRecords?.();
         busy = false;
       }
+    }
+    function scheduleRefresh(force = false, delay = 100) {
+      pendingForce = pendingForce || force;
+      if (refreshTimer) return;
+      refreshTimer = setTimeout(() => {
+        const f = pendingForce;
+        refreshTimer = null;
+        pendingForce = false;
+        refresh(f);
+      }, delay);
     }
     function refreshNow(force) {
       const uri = playlistUri();
@@ -8967,26 +9270,32 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     if (skipMount) return { sortByYear };
     const sheet = document.createElement("style");
     sheet.textContent = BASE_CSS;
-    document.head.appendChild(sheet);
-    new MutationObserver((muts) => {
+    document.head?.appendChild(sheet);
+    const isYearNode = (n) => n?.nodeType === 1 && (n.classList?.contains("wayfinder-year") || Boolean(n.closest?.(".wayfinder-year")));
+    observer = new MutationObserver((muts) => {
+      if (busy || !playlistUri()) return;
       for (const m of muts) {
         const t = (
           /** @type {any} */
           m.target
         );
-        if (t.nodeType !== 1 || t.closest?.(".wayfinder-year")) continue;
+        if (t.nodeType !== 1 || isYearNode(t)) continue;
+        const touched = [...m.addedNodes, ...m.removedNodes];
+        if (touched.length && touched.every(isYearNode)) continue;
         if (t.closest?.('[role="grid"]') || [...m.addedNodes].some((n) => n.nodeType === 1 && (n.matches?.('[role="grid"], .main-trackList-trackListRow, .main-trackList-trackListHeaderRow') || n.querySelector?.(".main-trackList-trackListHeaderRow")))) {
-          refresh(false);
+          scheduleRefresh(false, 100);
           return;
         }
       }
-    }).observe(document.body, { childList: true, subtree: true });
+    });
+    const obsRoot = document.querySelector(".Root__main-view") || document.body;
+    if (obsRoot) observer.observe(obsRoot, { childList: true, subtree: true });
     window.addEventListener("resize", () => {
       clearTimeout(timer);
-      timer = setTimeout(() => refresh(true), 200);
+      timer = setTimeout(() => scheduleRefresh(true, 0), 200);
     });
-    Platform.History.listen(() => setTimeout(() => refresh(true), 300));
-    refresh(true);
+    Platform.History.listen(() => scheduleRefresh(true, 300));
+    scheduleRefresh(true, 0);
     return { sortByYear };
   }
 
