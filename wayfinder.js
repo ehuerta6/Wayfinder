@@ -5185,9 +5185,9 @@ SOFTWARE.
         function boundaryBounds(a, b) {
           const lenA = length(a);
           const lenB = length(b);
-          const minStartA = finite(lenA) && lenA > 0 ? Math.max(0, lenA - Math.min(36e3, Math.round(lenA * 0.28))) : 0;
-          const minEndA = finite(lenA) && lenA > 0 ? Math.max(0, lenA - Math.min(18e3, Math.round(lenA * 0.16))) : 0;
-          const maxStartB = finite(lenB) && lenB > 0 ? Math.min(2e4, Math.round(lenB * 0.16)) : Infinity;
+          const minStartA = finite(lenA) && lenA > 0 ? Math.max(0, lenA - Math.min(28e3, Math.round(lenA * 0.22))) : 0;
+          const minEndA = finite(lenA) && lenA > 0 ? Math.max(0, lenA - Math.min(12e3, Math.round(lenA * 0.1))) : 0;
+          const maxStartB = finite(lenB) && lenB > 0 ? Math.min(4e3, Math.round(lenB * 0.04)) : Infinity;
           return { lenA, lenB, minStartA, minEndA, maxStartB };
         }
         function hasMidSongIssue(a, b, o) {
@@ -5447,7 +5447,7 @@ SOFTWARE.
               if (linesA && exit < original.startAMs + original.durationMs && midLine(linesA, exit)) return;
               if (linesB && window2.startBMs > original.startBMs && midLine(linesB, window2.startBMs)) return;
               const lost = hasMidSong ? Math.max(0, bounds.lenA - exit) + window2.startBMs : Math.max(0, original.startAMs + original.durationMs - exit) + Math.max(0, window2.startBMs - original.startBMs);
-              const score = windowPenalty(window2, conflict) + 0.35 * lost + 0.04 * (original.durationMs - window2.durationMs);
+              const score = windowPenalty(window2, conflict) + 0.35 * lost + 0.25 * window2.startBMs + 0.04 * (original.durationMs - window2.durationMs);
               if (score >= cost) return;
               const recommendedStyle = opts?.styles ? recommendStyle(a, b, window2, conflict, opts.styles) : null;
               const styledBase = recommendedStyle && (hasMusicalIssue || base.preset?.id === 1) ? { ...base, preset: { ...base.preset, id: recommendedStyle.id } } : base;
@@ -5483,7 +5483,10 @@ SOFTWARE.
             const bar = o.durationMs / o.durationBars;
             const lastVocalEndA = linesA?.at(-1)?.[1];
             const introY = Math.ceil(-o.startBMs / (bar * o.speedB));
-            const yOffsets = [.../* @__PURE__ */ new Set([0, -1, 1, -2, 2, -4, 4, introY, introY + 1, introY + 2])];
+            const startBCandidates = [.../* @__PURE__ */ new Set([
+              0,
+              ...[0, -1, 1, -2, introY, introY + 1].map((y) => Math.round(o.startBMs + y * bar * o.speedB))
+            ])].filter((t) => t >= 0 && t <= bounds.maxStartB);
             for (const n of /* @__PURE__ */ new Set([o.durationBars, 16, 8, 4, 2])) {
               if (n > o.durationBars) continue;
               const outroX = Math.floor((bounds.lenA - o.startAMs - n * bar) / bar);
@@ -5493,11 +5496,11 @@ SOFTWARE.
                 xSet.add(Math.floor((lastVocalEndA - o.startAMs) / bar));
               }
               for (const x of xSet) {
-                for (const y of yOffsets) {
+                for (const startBMs of startBCandidates) {
                   consider({
                     ...o,
                     startAMs: Math.round(o.startAMs + x * bar),
-                    startBMs: Math.round(o.startBMs + y * bar * o.speedB),
+                    startBMs,
                     durationBars: n,
                     durationMs: Math.round(bar * n)
                   });
@@ -5525,35 +5528,82 @@ SOFTWARE.
             const matches = (track, i, items = live2) => items[i]?.uid === track.uid && items[i]?.uri === track.uri;
             const validRows = rows.filter(({ a, b, index, transition }) => matches(a, index) && matches(b, index + 1) && fits(transition.overlap, a, b) && transition.overlap.trackARowId === a.uid && transition.overlap.trackBRowId === b.uid);
             if (!validRows.length) return 0;
-            let done = 0;
-            let firstErr = null;
+            const withGuard = (promise, ms) => new Promise((resolve, reject) => {
+              if (opts.signal?.aborted) return reject(Error("Cancelled"));
+              let settled = false;
+              const doneGuard = (fn, val) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                opts.signal?.removeEventListener?.("abort", onAbort);
+                fn(val);
+              };
+              const onAbort = () => doneGuard(reject, Error("Cancelled"));
+              const timer = setTimeout(() => doneGuard(reject, Error("Timed out")), ms);
+              opts.signal?.addEventListener?.("abort", onAbort, { once: true });
+              Promise.resolve(promise).then((v) => doneGuard(resolve, v), (e) => doneGuard(reject, e));
+            });
+            const timeoutMs = opts.timeoutMs || 4500;
+            const workerCount = Math.min(opts.concurrency || 8, validRows.length);
+            let maxActive = workerCount;
+            let active = 0;
+            let cooldownUntil = 0;
+            let saved = 0;
+            let skipped = 0;
+            let processed = 0;
             const inFlight = /* @__PURE__ */ new Set();
-            const queue = validRows.slice();
+            const queue = [
+              ...validRows.filter((r) => r.index % 2 === 0),
+              ...validRows.filter((r) => r.index % 2 !== 0)
+            ];
             const worker = async () => {
-              while (!firstErr && !opts.signal?.aborted) {
+              while (!opts.signal?.aborted) {
+                if (!queue.length) return;
+                const now = Date.now();
+                if (now < cooldownUntil) {
+                  await wait(Math.min(200, cooldownUntil - now));
+                  continue;
+                }
+                if (active >= maxActive) {
+                  await wait(40);
+                  continue;
+                }
                 const pickIdx = queue.findIndex((r) => !inFlight.has(r.index - 1) && !inFlight.has(r.index) && !inFlight.has(r.index + 1));
                 if (pickIdx < 0) {
-                  if (!queue.length) return;
                   await wait(20);
                   continue;
                 }
                 const [row] = queue.splice(pickIdx, 1);
                 inFlight.add(row.index);
+                active++;
+                let requeued = false;
                 try {
-                  await api.setTransitionForTrack(uri, row.a.uid, row.transition, { previousTransition: { type: "auto", transition: row.current } });
-                  done++;
-                  progress?.(done, validRows.length);
+                  await withGuard(api.setTransitionForTrack(uri, row.a.uid, row.transition, { previousTransition: { type: "auto", transition: row.current } }), timeoutMs);
+                  saved++;
                 } catch (e) {
-                  if (!firstErr) firstErr = e;
+                  const is429 = Number(e?.status ?? e?.code) === 429;
+                  if (is429 && !row._retried && !opts.signal?.aborted) {
+                    maxActive = Math.max(2, Math.floor(maxActive / 2));
+                    cooldownUntil = Math.max(cooldownUntil, Date.now() + (opts.retryDelayMs ?? 1500));
+                    row._retried = true;
+                    queue.push(row);
+                    requeued = true;
+                  } else {
+                    skipped++;
+                  }
                 } finally {
+                  active--;
                   inFlight.delete(row.index);
+                  if (!requeued) {
+                    processed++;
+                    progress?.(processed, validRows.length, { saved, skipped });
+                  }
                 }
               }
             };
-            await Promise.all(Array.from({ length: Math.min(6, validRows.length) }, () => worker()));
+            await Promise.all(Array.from({ length: workerCount }, () => worker()));
             api.invalidateTransitionCache(uri);
-            if (firstErr) throw Error(`Stopped after ${done} saved. ${firstErr.message}. Check Spotify Mix before retrying.`);
-            return done;
+            return saved;
           }
           let verified = 0;
           let live = null;
@@ -9348,7 +9398,10 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
           const path = image ? "/image/" + encodeURIComponent(image) : "";
           let timing = null;
           try {
-            const data = await Spicetify.CosmosAsync.get("https://spclient.wg.spotify.com/color-lyrics/v2/track/" + tid + path + "?format=json&vocalRemoval=false");
+            const data = await Promise.race([
+              Spicetify.CosmosAsync.get("https://spclient.wg.spotify.com/color-lyrics/v2/track/" + tid + path + "?format=json&vocalRemoval=false"),
+              new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))
+            ]);
             if ([401, 403, 429].includes(Number(data?.code ?? data?.status))) lyricCooldown = true;
             timing = T.intervals(data?.lyrics, t.duration?.milliseconds);
           } catch (e) {
@@ -9390,13 +9443,14 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
             let current;
             let A = null, B = null;
             try {
-              if (await api.getCustomTransitionForTrackPair(uri, a.uri, b.uri, ctx)) {
+              const guardRpc = (p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))]);
+              if (await guardRpc(api.getCustomTransitionForTrackPair(uri, a.uri, b.uri, ctx))) {
                 stats.custom++;
                 scan.update(++done, totalPairs, rows.length);
                 continue;
               }
               [current, A, B] = await Promise.all([
-                api.getComposedTransitionForTrackPair(uri, a.uri, b.uri, ctx),
+                guardRpc(api.getComposedTransitionForTrackPair(uri, a.uri, b.uri, ctx)),
                 vocals(a),
                 vocals(b)
               ]);
@@ -9421,7 +9475,10 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
             const choices = [];
             if (T.needsAttention(a, b, current.overlap, A, B) && api.getAutoTransitionCandidatesForTrackPair) {
               try {
-                const pair = await api.getAutoTransitionCandidatesForTrackPair(a.uri, b.uri, ctx);
+                const pair = await Promise.race([
+                  api.getAutoTransitionCandidatesForTrackPair(a.uri, b.uri, ctx),
+                  new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))
+                ]);
                 if (pair?.autoTransition) choices.push(pair.autoTransition);
                 if (pair?.beatmatchedCandidate && pair.beatmatchOverrideAllowed !== false) choices.push(pair.beatmatchedCandidate);
               } catch (e) {
@@ -9482,7 +9539,8 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         const proposedRows = rows.filter((r) => r.suggested).map((r) => ({ ...r, transition: r.suggested }));
         const safeBatch = [];
         for (const row of proposedRows) {
-          if (!T.collision([...safeBatch, row])) safeBatch.push(row);
+          const prev = safeBatch.at(-1);
+          if (!prev || prev.index + 1 !== row.index || !T.collision([prev, row])) safeBatch.push(row);
         }
         if (!safeBatch.length) {
           if (notify) say("All transitions already look clean.");
@@ -9490,15 +9548,24 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         }
         const saveAc = typeof AbortController === "function" ? new AbortController() : null;
         const saveCancelOpts = saveAc ? { onCancel: () => saveAc.abort() } : void 0;
+        const saveStart = Date.now();
+        const formatEta = (doneCount, totalCount, info) => {
+          const skippedSuffix = info?.skipped ? ` \xB7 ${info.skipped} skipped` : "";
+          if (doneCount < 3 || doneCount >= totalCount) return `${doneCount} / ${totalCount}${skippedSuffix}`;
+          const remainSec = Math.max(1, Math.round((Date.now() - saveStart) / doneCount * (totalCount - doneCount) / 1e3));
+          const eta = remainSec >= 60 ? `~${Math.floor(remainSec / 60)}m ${remainSec % 60}s left` : `~${remainSec}s left`;
+          return `${doneCount} / ${totalCount} \xB7 ${eta}${skippedSuffix}`;
+        };
         try {
           WayfinderUI2.progress(uri, "Applying DJ transitions", `0 / ${safeBatch.length}`, 0, saveCancelOpts);
           await onSave(
             safeBatch,
-            (n, total) => WayfinderUI2.progress(uri, "Applying DJ transitions", `${n} / ${total}`, total ? Math.round(n / total * 100) : null, saveCancelOpts),
+            (n, total, info) => WayfinderUI2.progress(uri, "Applying DJ transitions", formatEta(n, total, info), total ? Math.round(n / total * 100) : null, saveCancelOpts),
             { fast: true, signal: saveAc?.signal }
           );
         } finally {
           WayfinderUI2.clear(uri);
+          log("auto-tune save", { saved: savedTotal, total: safeBatch.length, ms: Date.now() - saveStart });
         }
         if (notify && savedTotal > 0) {
           say(`Auto-tuned ${savedTotal} transition${savedTotal === 1 ? "" : "s"}. Playlist order unchanged.`);

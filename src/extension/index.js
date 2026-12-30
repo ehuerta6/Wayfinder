@@ -565,7 +565,10 @@ export async function initExtension({
         const path = image ? "/image/" + encodeURIComponent(image) : "";
         let timing = null;
         try {
-          const data = await Spicetify.CosmosAsync.get("https://spclient.wg.spotify.com/color-lyrics/v2/track/" + tid + path + "?format=json&vocalRemoval=false");
+          const data = await Promise.race([
+            Spicetify.CosmosAsync.get("https://spclient.wg.spotify.com/color-lyrics/v2/track/" + tid + path + "?format=json&vocalRemoval=false"),
+            new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))
+          ]);
           if ([401, 403, 429].includes(Number(data?.code ?? data?.status))) lyricCooldown = true;
           timing = T.intervals(data?.lyrics, t.duration?.milliseconds);
         } catch (e) {
@@ -605,13 +608,14 @@ export async function initExtension({
           let current;
           let A = null, B = null;
           try {
-            if (await api.getCustomTransitionForTrackPair(uri, a.uri, b.uri, ctx)) {
+            const guardRpc = (p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))]);
+            if (await guardRpc(api.getCustomTransitionForTrackPair(uri, a.uri, b.uri, ctx))) {
               stats.custom++;
               scan.update(++done, totalPairs, rows.length);
               continue;
             }
             [current, A, B] = await Promise.all([
-              api.getComposedTransitionForTrackPair(uri, a.uri, b.uri, ctx),
+              guardRpc(api.getComposedTransitionForTrackPair(uri, a.uri, b.uri, ctx)),
               vocals(a),
               vocals(b)
             ]);
@@ -636,7 +640,10 @@ export async function initExtension({
           const choices = [];
           if (T.needsAttention(a, b, current.overlap, A, B) && api.getAutoTransitionCandidatesForTrackPair) {
             try {
-              const pair = await api.getAutoTransitionCandidatesForTrackPair(a.uri, b.uri, ctx);
+              const pair = await Promise.race([
+                api.getAutoTransitionCandidatesForTrackPair(a.uri, b.uri, ctx),
+                new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))
+              ]);
               if (pair?.autoTransition) choices.push(pair.autoTransition);
               if (pair?.beatmatchedCandidate && pair.beatmatchOverrideAllowed !== false) choices.push(pair.beatmatchedCandidate);
             } catch (e) {
@@ -696,7 +703,8 @@ export async function initExtension({
       const proposedRows = rows.filter((r) => r.suggested).map((r) => ({ ...r, transition: r.suggested }));
       const safeBatch = [];
       for (const row of proposedRows) {
-        if (!T.collision([...safeBatch, row])) safeBatch.push(row);
+        const prev = safeBatch.at(-1);
+        if (!prev || prev.index + 1 !== row.index || !T.collision([prev, row])) safeBatch.push(row);
       }
       if (!safeBatch.length) {
         if (notify) say("All transitions already look clean.");
@@ -704,15 +712,24 @@ export async function initExtension({
       }
       const saveAc = typeof AbortController === "function" ? new AbortController() : null;
       const saveCancelOpts = saveAc ? { onCancel: () => saveAc.abort() } : void 0;
+      const saveStart = Date.now();
+      const formatEta = (doneCount, totalCount, info) => {
+        const skippedSuffix = info?.skipped ? ` · ${info.skipped} skipped` : "";
+        if (doneCount < 3 || doneCount >= totalCount) return `${doneCount} / ${totalCount}${skippedSuffix}`;
+        const remainSec = Math.max(1, Math.round((Date.now() - saveStart) / doneCount * (totalCount - doneCount) / 1e3));
+        const eta = remainSec >= 60 ? `~${Math.floor(remainSec / 60)}m ${remainSec % 60}s left` : `~${remainSec}s left`;
+        return `${doneCount} / ${totalCount} · ${eta}${skippedSuffix}`;
+      };
       try {
         WayfinderUI.progress(uri, "Applying DJ transitions", `0 / ${safeBatch.length}`, 0, saveCancelOpts);
         await onSave(
           safeBatch,
-          (n, total) => WayfinderUI.progress(uri, "Applying DJ transitions", `${n} / ${total}`, total ? Math.round(n / total * 100) : null, saveCancelOpts),
+          (n, total, info) => WayfinderUI.progress(uri, "Applying DJ transitions", formatEta(n, total, info), total ? Math.round(n / total * 100) : null, saveCancelOpts),
           { fast: true, signal: saveAc?.signal }
         );
       } finally {
         WayfinderUI.clear(uri);
+        log("auto-tune save", { saved: savedTotal, total: safeBatch.length, ms: Date.now() - saveStart });
       }
       if (notify && savedTotal > 0) {
         say(`Auto-tuned ${savedTotal} transition${savedTotal === 1 ? "" : "s"}. Playlist order unchanged.`);
