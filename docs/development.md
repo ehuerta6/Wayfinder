@@ -4,16 +4,17 @@ Use [Bun](https://bun.sh/) and Node.js 22.18 or later. Run commands from the rep
 
 ## Build and verify
 
-Edit [the source modules](../src/). The [build script](../build.ts) combines them with the logo, package metadata and license into a single file, `wayfinder.js`.
+Edit [the source modules](../src/). The [build script](../build.ts) bundles `src/index.js` with `esbuild` into a single IIFE file (`wayfinder.js`), inlining the SVG mark, package metadata and license. UI modules live under `src/ui/` and runtime/Spotify orchestration under `src/extension/`.
 
 ```sh
+bun install
 bun run build
 bun run verify
 ```
 
-GitHub Actions runs `bun run verify` on branch pushes and pull requests. When reviewing a change locally, run `bun run verify` first. It compares the checked-in bundle with a fresh build in memory, then checks JavaScript syntax and runs the offline tests. If the bundle is stale, inspect the source changes before rebuilding. Include the updated bundle with changes that affect it.
+GitHub Actions runs `bun install` and `bun run verify` on branch pushes and pull requests. When reviewing a change locally, run `bun run verify` first. It compares the checked-in bundle with a fresh build in memory, checks JavaScript syntax, runs Biome lint and TypeScript typecheck (`tsc --noEmit`), and executes the offline test suite (including `happy-dom` UI tests). If the bundle is stale, inspect the source changes before rebuilding. Include the updated bundle with changes that affect it.
 
-With Node alone you can build using `node build.ts` and check the bundle using `node build.ts --check && node --check wayfinder.js`. The test suite requires Bun.
+With Node alone you can install dev dependencies with `npm install`, build using `node build.ts`, and check bundle/lint/types using `node build.ts --check && node --check wayfinder.js && npx biome lint src tests build.ts && npx tsc --noEmit`. The test suite uses `bun:test`.
 
 ## Pick a focused test
 
@@ -22,6 +23,7 @@ With Node alone you can build using `node build.ts` and check the bundle using `
 | Ranking, discovery modes or Spotify catalog responses | `bun test tests/crawler*.test.js` |
 | Sequencing, tempo, keys or energy | `bun test tests/core*.test.js tests/optimizer-deltas.test.js` |
 | Copies, filters, year sorting or recovery | `bun test tests/playlist.test.js tests/filter.test.js` |
+| Hub drawer, progress HUD, banners or modals | `bun test tests/ui.test.js` |
 | Transition timing or saves | `bun test tests/transitions.test.js` |
 
 The [offline tests](../tests/) use fixtures and mocked Spotify responses. For a detailed comparison of ranking changes, see the [quality evaluation procedure](../.agents/skills/wayfinder-quality/SKILL.md).

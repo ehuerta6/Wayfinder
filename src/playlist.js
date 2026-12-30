@@ -1,5 +1,5 @@
 // Shared by Wayfinder, Undo and the Year column. Recovery persists across reloads (24h TTL); undo persists for the session.
-const WayfinderPlaylist = (() => {
+export function createPlaylistManager(WayfinderUI) {
   const audioOptions = { trackExtensions: [28, 218, 219, 222] }; // CUEPOINTS, VOCAL_ACTIVITY, MIXABILITY, AUDIO_ATTRIBUTES_V2
   const fallbackAudioOptions = { trackExtensions: [222] }; // AUDIO_ATTRIBUTES_V2
   const RECOVERY_KEY = "wayfinder-recovery-v1";
@@ -255,9 +255,7 @@ const WayfinderPlaylist = (() => {
       lastItems = items;
     }
     if (lastItems && !history.some(order => same(lastItems, order))) {
-      const err = Error("Another order or different entries appeared. Check Custom order.");
-      err.settledItems = lastItems;
-      throw err;
+      throw Object.assign(Error("Another order or different entries appeared. Check Custom order."), { settledItems: lastItems });
     }
     throw Error("Spotify is still showing an earlier order. Wait for sync.");
   }
@@ -419,4 +417,4 @@ const WayfinderPlaylist = (() => {
   }
 
   return { audioOptions, exclusive, run, read, forgetOrder, applyConfirmed, recover, canResume, resumeInfo, canUndo, restore };
-})();
+}
