@@ -3187,5 +3187,6 @@ function buildWayfinderCore() {
     check,
   };
 }
-const WayfinderCore = Object.assign(buildWayfinderCore(), { _factory: buildWayfinderCore });
+const _builtCore = buildWayfinderCore();
+const WayfinderCore = Object.assign(_builtCore, { _factory: buildWayfinderCore, _defaultOrder: _builtCore.order });
 if (typeof module !== "undefined") module.exports = WayfinderCore;

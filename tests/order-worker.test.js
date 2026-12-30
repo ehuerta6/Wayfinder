@@ -118,3 +118,32 @@ test("createOrderRunner falls back transparently to main thread if CSP blocks Bl
     URL.revokeObjectURL = prevRevoke;
   }
 });
+
+test("createOrderRunner respects overridden Core.order instead of bypassing it with _factory Worker", async () => {
+  let workerAttempts = 0;
+  const prevWorker = globalThis.Worker;
+  const prevCreate = URL.createObjectURL;
+  const prevRevoke = URL.revokeObjectURL;
+
+  globalThis.Worker = class SpyWorker {
+    constructor() { workerAttempts++; }
+  };
+  URL.createObjectURL = () => "blob:wayfinder-override";
+  URL.revokeObjectURL = () => {};
+
+  try {
+    const defaultOrder = async (t) => t.map((_, i) => i);
+    const Core = {
+      _factory: () => ({ order: defaultOrder }),
+      _defaultOrder: defaultOrder,
+      order: async (t) => t.map((_, i) => i).reverse(),
+    };
+    const { runOrder } = createOrderRunner(Core, { workerThreshold: 2 });
+    expect(await runOrder(["a", "b", "c"])).toEqual([2, 1, 0]);
+    expect(workerAttempts).toBe(0);
+  } finally {
+    globalThis.Worker = prevWorker;
+    URL.createObjectURL = prevCreate;
+    URL.revokeObjectURL = prevRevoke;
+  }
+});

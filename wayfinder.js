@@ -3078,7 +3078,8 @@ SOFTWARE.
           check
         };
       }
-      var WayfinderCore3 = Object.assign(buildWayfinderCore(), { _factory: buildWayfinderCore });
+      var _builtCore = buildWayfinderCore();
+      var WayfinderCore3 = Object.assign(_builtCore, { _factory: buildWayfinderCore, _defaultOrder: _builtCore.order });
       if (typeof module !== "undefined") module.exports = WayfinderCore3;
     }
   });
@@ -8390,7 +8391,8 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       });
     }
     async function runOrder(tracks, opts = {}) {
-      const canUseWorker = workerSupported && Array.isArray(tracks) && tracks.length >= workerThreshold && typeof Core?._factory === "function" && typeof Worker === "function" && typeof Blob === "function" && typeof URL?.createObjectURL === "function";
+      const usesDefaultOrder = !Core?._defaultOrder || Core.order === Core._defaultOrder;
+      const canUseWorker = workerSupported && usesDefaultOrder && Array.isArray(tracks) && tracks.length >= workerThreshold && typeof Core?._factory === "function" && typeof Worker === "function" && typeof Blob === "function" && typeof URL?.createObjectURL === "function";
       if (canUseWorker) {
         const workerResult = await runInWorker(tracks, opts);
         if (Array.isArray(workerResult)) return workerResult;

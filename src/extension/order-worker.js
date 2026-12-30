@@ -92,8 +92,10 @@ export function createOrderRunner(Core, { workerThreshold = 150 } = {}) {
   }
 
   async function runOrder(tracks, opts = {}) {
+    const usesDefaultOrder = !Core?._defaultOrder || Core.order === Core._defaultOrder;
     const canUseWorker =
       workerSupported &&
+      usesDefaultOrder &&
       Array.isArray(tracks) &&
       tracks.length >= workerThreshold &&
       typeof Core?._factory === "function" &&
