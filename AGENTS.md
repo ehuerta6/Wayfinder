@@ -1,6 +1,6 @@
 # Wayfinder engineering
 
-Wayfinder is a Spotify Desktop extension. Read the affected flow in docs/guide.md and the matching source and tests. Use docs/how-it-works.md for sequencing. Dated audits are historical evidence. Preserve upstream MIT attribution.
+Wayfinder is a Spotify Desktop extension. Read the affected flow in docs/guide.md and the matching source and tests. Use docs/how-it-works.md for sequencing. Preserve upstream MIT attribution.
 
 ## Pick the workflow
 

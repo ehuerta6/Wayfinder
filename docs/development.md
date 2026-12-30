@@ -24,7 +24,7 @@ With Node alone you can build using `node build.ts` and check the bundle using `
 | Copies, filters, year sorting or recovery | `bun test tests/playlist.test.js tests/filter.test.js` |
 | Transition timing or saves | `bun test tests/transitions.test.js` |
 
-The [offline tests](../tests/) use fixtures and mocked Spotify responses. For a detailed comparison of ranking changes, see the [quality evaluation procedure](../.agents/skills/wayfinder-quality/SKILL.md). The [December 2026 audit](audit-2026-12-13/README.md) records historical results.
+The [offline tests](../tests/) use fixtures and mocked Spotify responses. For a detailed comparison of ranking changes, see the [quality evaluation procedure](../.agents/skills/wayfinder-quality/SKILL.md).
 
 ## Check Spotify Desktop
 

@@ -31,4 +31,4 @@ If the search still falls short, review the count and choose whether to create t
 
 If Spotify stops accepting writes, check the new playlist in **Custom order** before trying again. Wayfinder leaves partial copies in your library.
 
-[User guide](guide.md) · [How discovery works](how-it-works.md#discovery) · [Offline evaluation](audit-2026-12-13/crawler-update.md)
+[User guide](guide.md) · [How discovery works](how-it-works.md#discovery)
