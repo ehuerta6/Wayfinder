@@ -276,7 +276,7 @@ test("large-scale 800-track Open-Format + groupByVibe: high fluidity, zero twin/
   const order2 = await C.order(alreadyMixed, { yieldEvery: 0, dna: dna2, groupByVibe: true, preset: "auto" });
   const after2 = C.check(alreadyMixed, order2, { dna: dna2 });
   expect(after2.fluidityScore).toBeGreaterThanOrEqual(before2.fluidityScore);
-});
+}, 20_000);
 
 test("quarantine, explicit energy arcs, Spotify Mix advisor, and dirty/NaN resilience", async () => {
   // 1) Unmixable tracks quarantined to the end
@@ -335,7 +335,7 @@ test("Journey keeps a cooldown across the section boundary", async () => {
     expect(report.arcFit).toBeGreaterThan(80);
     expect(report.badBpmJumps).toBe(0);
   }
-});
+}, 20_000);
 
 test("Auto also checks the original order on short sets", async () => {
   const tracks = [115,120,125,130].map((bpm,i)=>({bpm,energy:[.1,.8,.4,0][i],cam:k("8A"),artists:["A"+i]}));

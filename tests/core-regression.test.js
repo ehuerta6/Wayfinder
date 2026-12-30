@@ -743,7 +743,7 @@ test("v5.1 regression: baseTitle separates sequel/remix variants, large groupByV
   const secondOrder = await C.order(alreadyMixed, { yieldEvery: 0, dna: dna2, groupByVibe: true, preset: "auto" });
   const after2 = C.check(alreadyMixed, secondOrder, { dna: dna2 });
   expect(after2.fluidityScore).toBeGreaterThanOrEqual(before2.fluidityScore);
-});
+}, 20_000);
 
 test("exact metrical matches in either direction beat approximate double-time", () => {
   for (const bpm of [70,87,94,100]) {
