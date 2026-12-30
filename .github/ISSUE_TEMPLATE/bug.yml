@@ -1,0 +1,38 @@
+name: Bug report
+description: Report a problem with Wayfinder in Spotify Desktop.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use a title like **Filter: Keep duplicate tracks in a copy**.
+        Leave out tokens, account names, playlist links and private track details.
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What went wrong?
+      description: What did you expect? What happened instead? Mention any unexpected changes to a playlist.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the menu action, settings and playlist size if relevant. If tracks changed unexpectedly, describe the original run without repeating it.
+      placeholder: |
+        1. Open a playlist with 12 tracks, including two copies of the same song.
+        2. Choose Wayfinder → Filter playlist → New playlist.
+        3. Set the minimum year to 2010 and review the matches.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Setup
+      description: Share the versions you know. Run `spicetify -v` for the Spicetify version.
+      placeholder: OS, Spotify Desktop, Spicetify, Wayfinder version or commit
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Additional evidence
+      description: Include a redacted error message, screenshot or related issue if available.
