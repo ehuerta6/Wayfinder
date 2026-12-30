@@ -6,8 +6,16 @@
   "license": "MIT",
   "scripts": {
     "build": "bun build.ts",
+    "lint": "biome lint src tests build.ts",
+    "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "verify": "bun build.ts --check && node --check wayfinder.js && bun test",
+    "verify": "bun build.ts --check && node --check wayfinder.js && bun run lint && bun run typecheck && bun test",
     "purge": "for f in wayfinder.js manifest.json README.md assets/cover.png assets/wayfinder.svg; do curl -s https://purge.jsdelivr.net/gh/ehuerta6/Wayfinder@main/$f >/dev/null; done; echo purged"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
+    "typescript": "^7.1.2"
   }
 }

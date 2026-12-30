@@ -1,5 +1,5 @@
 // "Year" column in playlist track lists: the release year of each track, right before the duration.
-(async function WayfinderYearColumn() {
+export async function initYearColumn({ WayfinderPlaylist, WayfinderUI, skipMount = false, onReady = null }) {
   while (!window.Spicetify?.Platform?.PlaylistAPI || !Spicetify.Platform.History) await new Promise((r) => setTimeout(r, 300));
   const { Platform } = Spicetify;
   const YEAR_WIDTH = 64;
@@ -189,15 +189,17 @@
 .wayfinder-year[role="columnheader"]:hover .wayfinder-year-head{color:var(--text-base,#fff)}
 .main-trackList-trackListRow:hover .wayfinder-year-text,.main-trackList-selected .wayfinder-year-text{color:var(--text-base,#fff)}
 `;
+  onReady?.({ sortByYear });
+  if (skipMount) return { sortByYear };
   const sheet = document.createElement("style");
   sheet.textContent = BASE_CSS;
   document.head.appendChild(sheet);
   // Only react to changes inside track lists; ignore our own year cells
   new MutationObserver((muts) => {
     for (const m of muts) {
-      const t = m.target;
+      const t = /** @type {any} */ (m.target);
       if (t.nodeType !== 1 || t.closest?.(".wayfinder-year")) continue;
-      if (t.closest?.('[role="grid"]') || [...m.addedNodes].some((n) => n.nodeType === 1 && (n.matches?.('[role="grid"], .main-trackList-trackListRow, .main-trackList-trackListHeaderRow') || n.querySelector?.(".main-trackList-trackListHeaderRow")))) {
+      if (t.closest?.('[role="grid"]') || [...m.addedNodes].some((/** @type {any} */ n) => n.nodeType === 1 && (n.matches?.('[role="grid"], .main-trackList-trackListRow, .main-trackList-trackListHeaderRow') || n.querySelector?.(".main-trackList-trackListHeaderRow")))) {
         refresh(false);
         return;
       }
@@ -206,4 +208,5 @@
   window.addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(() => refresh(true), 200); });
   Platform.History.listen(() => setTimeout(() => refresh(true), 300));
   refresh(true);
-})();
+  return { sortByYear };
+}

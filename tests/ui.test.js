@@ -1,0 +1,160 @@
+import { test, expect } from "bun:test";
+import { Window } from "happy-dom";
+import { createUI } from "../src/ui/index.js";
+
+function withDom(fn) {
+  const win = new Window({ url: "https://open.spotify.com/playlist/abc123" });
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevNode = globalThis.Node;
+  const prevHTMLElement = globalThis.HTMLElement;
+
+  // happy-dom <dialog> polyfill for showModal/close when absent
+  const origCreate = win.document.createElement.bind(win.document);
+  win.document.createElement = (tag, opts) => {
+    const el = origCreate(tag, opts);
+    if (String(tag).toLowerCase() === "dialog") {
+      if (typeof el.showModal !== "function") {
+        el.showModal = () => { el.setAttribute("open", ""); };
+      }
+      if (typeof el.close !== "function") {
+        el.close = (val = "") => {
+          el.returnValue = val;
+          el.removeAttribute("open");
+          el.onclose?.();
+        };
+      }
+    }
+    return el;
+  };
+
+  globalThis.window = win;
+  globalThis.document = win.document;
+  globalThis.Node = win.Node;
+  globalThis.HTMLElement = win.HTMLElement;
+
+  return Promise.resolve()
+    .then(() => fn(win))
+    .finally(async () => {
+      await win.happyDOM.close();
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      globalThis.Node = prevNode;
+      globalThis.HTMLElement = prevHTMLElement;
+    });
+}
+
+test("createUI injects scoped styles and mounts/unmounts progress card with working Cancel button", async () => {
+  await withDom((win) => {
+    const ui = createUI();
+    expect(win.document.head.querySelector("style")?.textContent).toContain(".wayfinder-stack");
+
+    let cancelled = false;
+    ui.progress("spotify:playlist:1", "Analyzing tracks", "2 / 10", 20, {
+      onCancel: () => { cancelled = true; },
+    });
+
+    const card = win.document.body.querySelector(".wayfinder-progress");
+    expect(card).not.toBeNull();
+    expect(card.textContent).toContain("Analyzing tracks");
+    const cancelBtn = card.querySelector(".wayfinder-progress-cancel");
+    expect(cancelBtn).not.toBeNull();
+    cancelBtn.click();
+    expect(cancelled).toBe(true);
+
+    ui.clear("spotify:playlist:1");
+    expect(win.document.body.querySelector(".wayfinder-progress")).toBeNull();
+  });
+});
+
+test("banner renders actions and clearBanner removes it from the DOM", async () => {
+  await withDom((win) => {
+    const ui = createUI();
+    let clicked = false;
+    ui.banner("spotify:playlist:2", {
+      tone: "warn",
+      title: "Sync paused",
+      detail: "Your completed progress is safe.",
+      actions: [{ label: "Resume reorder", primary: true, onClick: () => { clicked = true; } }],
+    });
+
+    const bannerEl = win.document.body.querySelector(".wayfinder-banner");
+    expect(bannerEl).not.toBeNull();
+    expect(bannerEl.textContent).toContain("Sync paused");
+    const actionBtn = [...bannerEl.querySelectorAll("button")].find((b) => b.textContent === "Resume reorder");
+    expect(actionBtn).toBeDefined();
+    actionBtn.click();
+    expect(clicked).toBe(true);
+
+    ui.clearBanner("spotify:playlist:2");
+    expect(win.document.body.querySelector(".wayfinder-banner")).toBeNull();
+  });
+});
+
+test("Hub drawer opens, tracks isHubOpen(), switches tabs, and closes cleanly", async () => {
+  await withDom((win) => {
+    const ui = createUI();
+    expect(ui.isHubOpen()).toBe(false);
+
+    let mixed = false;
+    const ctx = {
+      uri: "spotify:playlist:abc123",
+      name: "Late Night Drive",
+      canEdit: true,
+      isMix: true,
+      customMix: true,
+      canResume: true,
+      resumeInfo: { verified: 2 },
+      canUndo: false,
+      trayCount: 1,
+      onMixExisting: () => { mixed = true; },
+      onMixCopy: () => {},
+      onFilter: () => {},
+      onTune: () => {},
+      onResume: () => {},
+      onRollback: () => {},
+      onUndo: () => {},
+      onCrawlHere: () => {},
+      onAddTray: () => {},
+      onOpenTray: () => {},
+    };
+
+    ui.toggleHub(ctx, "order");
+    expect(ui.isHubOpen()).toBe(true);
+    const hub = win.document.body.querySelector(".wayfinder-hub");
+    expect(hub).not.toBeNull();
+    expect(hub.textContent).toContain("Late Night Drive");
+    expect(hub.textContent).toContain("Resume reorder");
+
+    const mixBtn = [...hub.querySelectorAll("button")].find((b) => b.textContent.includes("Order this playlist"));
+    expect(mixBtn).toBeDefined();
+    mixBtn.click();
+    expect(mixed).toBe(true);
+
+    ui.closeHub();
+    expect(ui.isHubOpen()).toBe(false);
+    expect(win.document.body.querySelector(".wayfinder-hub")).toBeNull();
+  });
+});
+
+test("crawlerModal defaults playlist name to Wayfinder branding and resolves config on submit", async () => {
+  await withDom(async (win) => {
+    const ui = createUI();
+    const promise = ui.crawlerModal([
+      { type: "playlist", uri: "spotify:playlist:seed1", name: "Sunset House" },
+    ]);
+
+    const dialog = win.document.body.querySelector("dialog.wayfinder-tray");
+    expect(dialog).not.toBeNull();
+    const nameInput = [...dialog.querySelectorAll("input")].find((el) => el.value === "Wayfinder — Sunset House");
+    expect(nameInput).toBeDefined();
+
+    const submitBtn = [...dialog.querySelectorAll("footer button")].find((b) => b.textContent.includes("Find"));
+    expect(submitBtn).toBeDefined();
+    submitBtn.click();
+
+    const cfg = await promise;
+    expect(cfg.name).toBe("Wayfinder — Sunset House");
+    expect(cfg.seeds).toHaveLength(1);
+  });
+});

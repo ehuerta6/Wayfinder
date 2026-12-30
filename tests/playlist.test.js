@@ -1,20 +1,54 @@
 import { test, expect } from "bun:test";
-import { readFileSync } from "node:fs";
+import { buildSync } from "esbuild";
 
 const core = require("../src/core.js");
 const crawler = require("../src/crawler.js");
-const source = [
-  readFileSync("src/transitions.js", "utf8"),
-  readFileSync("src/filter.js", "utf8").split("\nif (typeof module")[0],
-  readFileSync("src/ui.js", "utf8"),
-  readFileSync("src/crawler-adapter.js", "utf8"),
-  readFileSync("src/playlist.js", "utf8"),
-  readFileSync("src/extension.js", "utf8"),
-].join("\n");
 
-const year = readFileSync("src/year-column.js", "utf8")
-  .replace("  const YEAR_WIDTH", "  window.sort = sortByYear; const YEAR_WIDTH")
-  .replace("  const sheet = document.createElement", "  return; const sheet = document.createElement");
+const source = buildSync({
+  stdin: {
+    contents: `
+      import WayfinderTransitions from "./src/transitions.js";
+      import WayfinderFilter from "./src/filter.js";
+      import WayfinderCrawlerAdapter from "./src/crawler-adapter.js";
+      import { createUI } from "./src/ui/index.js";
+      import { createPlaylistManager } from "./src/playlist.js";
+      import { initExtension } from "./src/extension/index.js";
+      import { initYearColumn } from "./src/year-column.js";
+
+      const WayfinderUI = createUI({
+        Core: WayfinderCore,
+        Filter: WayfinderFilter,
+        Transitions: WayfinderTransitions,
+      });
+      const WayfinderPlaylist = createPlaylistManager(WayfinderUI);
+      window.ui = WayfinderUI;
+      window._playlists = WayfinderPlaylist;
+      initExtension({
+        WayfinderCore,
+        WayfinderCrawler,
+        WayfinderCrawlerAdapter,
+        WayfinderTransitions,
+        WayfinderFilter,
+        WayfinderUI,
+        WayfinderPlaylist,
+      });
+      initYearColumn({
+        WayfinderPlaylist,
+        WayfinderUI,
+        skipMount: true,
+        onReady: (yc) => { window.sort = yc.sortByYear; },
+      });
+    `,
+    resolveDir: process.cwd(),
+    loader: "js",
+  },
+  bundle: true,
+  format: "iife",
+  platform: "browser",
+  target: ["es2022"],
+  write: false,
+}).outputFiles[0].text;
+const year = "";
 
 const uri = "spotify:playlist:original";
 const copy = "spotify:playlist:copy";
@@ -107,7 +141,7 @@ function createClient(n = 4, fetchImpl, env = {}) {
     return { ok: true, status: 200, json: async () => ({}) };
   };
   const load = new Function("window", "Spicetify", "WayfinderCore", "WayfinderCrawler", "document", "fetch", "setTimeout", "console", "localStorage", "sessionStorage", "MutationObserver",
-    source + "\n" + year + "\nwindow.ui = WayfinderUI; return WayfinderPlaylist;");
+    source + "\nreturn window._playlists;");
   c.core = { ...core, order: (tracks) => tracks.map((_, i) => i).reverse() };
   c.window = window;
   c.playlists = load(window, Spicetify, c.core, { ...crawler }, document, fetcher, env.setTimeout || ((fn) => fn()), { log() {}, error() {} }, env.localStorage, env.sessionStorage, env.MutationObserver);

@@ -2509,7 +2509,9 @@ const WayfinderCore = (() => {
       const cap = anchorEnds ? Math.min(48, Math.floor(sorted.length / 6)) : 0;
       anchorPin = cap;
       if (cap) {
-        for (const [bucket, aim] of [[buckets[0], targets[0]], [buckets[numSec - 1], targets[m - 1]]]) {
+        /** @type {Array<[number[], number]>} */
+        const ends = [[buckets[0], targets[0]], [buckets[numSec - 1], targets[m - 1]]];
+        for (const [bucket, aim] of ends) {
           const start = clip(Math.round(aim * sorted.length - cap / 2), 0, sorted.length - cap);
           bucket.push(...sorted.splice(start, cap));
         }

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
+  "files": {
+    "includes": ["src/**/*.js", "tests/**/*.js", "build.ts"]
+  },
+  "formatter": {
+    "enabled": false
+  },
+  "assist": {
+    "enabled": false
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "a11y": "off",
+      "complexity": "off",
+      "nursery": "off",
+      "performance": "off",
+      "security": "off",
+      "style": "off",
+      "correctness": {
+        "noConstAssign": "error",
+        "noInvalidUseBeforeDeclaration": "off",
+        "noUnreachable": "error",
+        "noUnusedFunctionParameters": "off",
+        "noUnusedImports": "error",
+        "noUnusedVariables": "off",
+        "useValidTypeof": "error"
+      },
+      "suspicious": {
+        "noAssignInExpressions": "off",
+        "noControlCharactersInRegex": "off",
+        "noDoubleEquals": "off",
+        "noDuplicateCase": "error",
+        "noDuplicateObjectKeys": "error",
+        "noDuplicateParameters": "error",
+        "noFallthroughSwitchClause": "off",
+        "noGlobalIsNan": "off",
+        "noImplicitAnyLet": "off",
+        "noPrototypeBuiltins": "off",
+        "noRedeclare": "error",
+        "noSelfCompare": "error",
+        "noShadowRestrictedNames": "off",
+        "noSparseArray": "off",
+        "noUnsafeNegation": "error",
+        "useIterableCallbackReturn": "off"
+      }
+    }
+  }
+}

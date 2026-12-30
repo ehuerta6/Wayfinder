@@ -160,7 +160,7 @@ const WayfinderCrawler = (() => {
       const g = String(raw || "").trim();
       if (!g) continue;
       for (const [sg, re] of SUPER_GENRE_RULES) {
-        if (re.test(g)) set.add(sg);
+        if (/** @type {RegExp} */ (re).test(g)) set.add(sg);
       }
     }
     return set;
