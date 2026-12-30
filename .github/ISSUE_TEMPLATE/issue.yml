@@ -1,0 +1,30 @@
+name: Feature or improvement
+description: Suggest a change to Wayfinder, its documentation or development tools.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use a title like **Discover: Save a set of seeds for later**.
+        Describe playlists with examples that keep personal details private.
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would you like to do?
+      description: Where do you get stuck today? Describe what should change and who would benefit.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: How would we know it works?
+      description: List outcomes someone can check. For playlist changes, include what should stay untouched.
+      placeholder: |
+        - [ ] I can reopen saved seeds after restarting Spotify.
+        - [ ] Reopening them leaves my playlists unchanged.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Constraints and dependencies
+      description: Link related issues or blockers and mention anything outside the scope of this change.
