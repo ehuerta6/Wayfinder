@@ -1,0 +1,13 @@
+{
+  "name": "wayfinder",
+  "version": "1.2.0",
+  "description": "Discover music from songs, artists and playlists, filter tracks, build harmonic mixes and tune transitions in Spotify with Spicetify.",
+  "homepage": "https://github.com/ehuerta6/Wayfinder",
+  "license": "MIT",
+  "scripts": {
+    "build": "bun build.ts",
+    "test": "bun test",
+    "verify": "bun build.ts --check && node --check wayfinder.js && bun test",
+    "purge": "for f in wayfinder.js manifest.json README.md assets/cover.png assets/wayfinder.svg; do curl -s https://purge.jsdelivr.net/gh/ehuerta6/Wayfinder@main/$f >/dev/null; done; echo purged"
+  }
+}

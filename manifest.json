@@ -1,0 +1,27 @@
+[
+  {
+    "name": "Wayfinder",
+    "description": "Discover music from songs, artists and playlists, filter tracks, build harmonic mixes and tune transitions in Spotify with Spicetify.",
+    "preview": "assets/cover.png",
+    "main": "wayfinder.js",
+    "readme": "README.md",
+    "authors": [
+      {
+        "name": "Emiliano Huerta",
+        "url": "https://github.com/ehuerta6"
+      }
+    ],
+    "tags": [
+      "music discovery",
+      "playlist",
+      "filter",
+      "recommendations",
+      "harmonic mixing",
+      "dj",
+      "camelot",
+      "bpm",
+      "transitions",
+      "year"
+    ]
+  }
+]
