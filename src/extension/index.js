@@ -4,6 +4,7 @@
 import { createCache } from "./cache.js";
 import { createAudioClient } from "./audio.js";
 import { createHubController } from "./hub.js";
+import { createOrderRunner } from "./order-worker.js";
 
 export async function initExtension({
   WayfinderCore,
@@ -22,6 +23,7 @@ export async function initExtension({
   const playlists = WayfinderPlaylist;
   const say = (msg, isError = false) => Spicetify.showNotification(`Wayfinder: ${msg}`, isError);
   const log = (...a) => console.log("[Wayfinder]", ...a);
+  const { runOrder } = createOrderRunner(Core);
 
   const { cacheGet, cachePut, creditsCache } = createCache();
   const {
@@ -125,7 +127,7 @@ export async function initExtension({
     // In-place mixes leave episodes and local files in their existing slots.
     const slots = existing ? meta.items.flatMap((item, i) => supported(item) ? [i + 1] : []) : null;
     async function calculate(preset, groupByVibe = defaultGroupByVibe) {
-      const order = await Core.order(tracks, { ...opts, preset, groupByVibe, dna });
+      const order = await runOrder(tracks, { ...opts, preset, groupByVibe, dna });
       validateOrder(tracks, order);
       const cues = Core.analyzeTransitions(tracks, order).flatMap(cue => {
         const i = cue.index;
@@ -196,6 +198,7 @@ export async function initExtension({
       });
     }
     syncBarAndHub();
+    refreshOpenHub();
     return { newUri, order, tracks, preset, cues, dna, ...report };
   }
 
@@ -372,8 +375,26 @@ export async function initExtension({
       }
 
       if (!result.stats.discoveries) throw Error("No new matches. Try Balanced or change your seeds.");
-      if (result.tracks.length < cfg.targetSize) {
-        WayfinderUI.clear(jobKey);
+      WayfinderUI.clear(jobKey);
+      let playlistName = cfg.name;
+      let finalTracks = result.tracks;
+      const offerBalanced = result.tracks.length < cfg.targetSize && cfg.mode === "tight";
+      if (typeof WayfinderUI.crawlerPreviewModal === "function") {
+        let preview = await WayfinderUI.crawlerPreviewModal(cfg, result, { offerBalanced });
+        if (!preview) return;
+        if (preview.action === "balanced") {
+          const wider = await search("balanced");
+          WayfinderUI.clear(jobKey);
+          const improved = wider.stats.discoveries && wider.tracks.length > result.tracks.length;
+          if (improved) result = wider;
+          const subtitle = improved ? "Balanced" : "Tight · Balanced found no more tracks";
+          preview = await WayfinderUI.crawlerPreviewModal(cfg, result, { offerBalanced: false, subtitle });
+          if (!preview || preview.action !== "create") return;
+        }
+        playlistName = preview.name || cfg.name;
+        finalTracks = preview.tracks || [];
+        if (!finalTracks.length) return;
+      } else if (result.tracks.length < cfg.targetSize) {
         const decision = await WayfinderUI.confirm(cfg.name, `Create ${result.tracks.length} of ${cfg.targetSize} requested tracks`,
           result.tracks.length, null, cfg.mode === "tight");
         if (!decision) return;
@@ -385,14 +406,14 @@ export async function initExtension({
           const label = improved ? "Balanced" : "Tight · Balanced found no more tracks";
           if (!await WayfinderUI.confirm(cfg.name, `Create ${result.tracks.length} of ${cfg.targetSize} tracks (${label})`, result.tracks.length)) return;
         }
+        finalTracks = result.tracks;
       }
-      let finalTracks = result.tracks;
       let fluidityMsg = "";
 
-      WayfinderUI.progress(jobKey, "Creating playlist", cfg.name);
+      WayfinderUI.progress(jobKey, "Creating playlist", playlistName);
       const requested = finalTracks.map(t => t.uri);
       const sources = cfg.seeds.filter(s => s.type === "playlist" && s.uri).map(s => s.uri);
-      const newUri = await createPlaylist(sources, cfg.name, requested);
+      const newUri = await createPlaylist(sources, playlistName, requested);
 
       if (cfg.autoMix && finalTracks.length >= 3) {
         WayfinderUI.progress(jobKey, "Mixing crawled playlist", `Loading Spotify v2 audio data & ordering ${finalTracks.length} tracks…`);
@@ -405,7 +426,7 @@ export async function initExtension({
             if (!matchesCopy(v2Tracks, requested)) throw Error("Incomplete audio metadata read");
             const dna = Core.analyzePlaylist(v2Tracks);
             const groupByVibe = !!(dna && (dna.effectiveVibes >= 2.0 || dna.mixProfile === "open_format"));
-            const order = await Core.order(v2Tracks, { preset: "auto", groupByVibe, dna });
+            const order = await runOrder(v2Tracks, { preset: "auto", groupByVibe, dna });
             validateOrder(v2Tracks, order);
             const rep = Core.check(v2Tracks, order, { dna });
             const target = order.map(i => v2Tracks[i]);
@@ -432,7 +453,7 @@ export async function initExtension({
       const repeats = result.stats.diversityRelaxed ? " · Repeat limits eased" : "";
       const credits = diagnostics.creditsRequested ? ` · Credits ${diagnostics.creditsFound}/${diagnostics.creditsRequested}` : "";
       const audio = Math.round(result.stats.audioCoverage * 100);
-      say(`Created "${cfg.name}" · ${finalTracks.length} tracks · Audio coverage ${audio}%${expansion}${repeats}${credits}${fluidityMsg}`);
+      say(`Created "${playlistName}" · ${finalTracks.length} tracks · Audio coverage ${audio}%${expansion}${repeats}${credits}${fluidityMsg}`);
       log("crawl done", result.stats, adapter.getDiagnostics?.());
       return { newUri, ...result, tracks: finalTracks };
     } catch (e) {
@@ -548,7 +569,7 @@ export async function initExtension({
     return savedTotal;
   }
 
-  const { activePlaylistUri, openHub, syncBarAndHub } = createHubController({
+  const { activePlaylistUri, openHub, syncBarAndHub, refreshOpenHub } = createHubController({
     Platform,
     playlists,
     WayfinderUI,

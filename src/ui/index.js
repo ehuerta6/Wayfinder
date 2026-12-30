@@ -7,6 +7,7 @@ import { createHud } from "./hud.js";
 import { createConfirmModal } from "./confirm-modal.js";
 import { createFilterModal } from "./filter-modal.js";
 import { crawlerModal } from "./crawler-modal.js";
+import { createCrawlerPreviewModal } from "./crawler-preview-modal.js";
 import { createTuneModal } from "./tune-modal.js";
 
 export function createUI({
@@ -20,6 +21,7 @@ export function createUI({
     confirm: createConfirmModal(Core),
     filterModal: createFilterModal(Core, Filter),
     crawlerModal,
+    crawlerPreviewModal: createCrawlerPreviewModal(Core),
     tune: createTuneModal(Transitions),
     ...hud,
   };

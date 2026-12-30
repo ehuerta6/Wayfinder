@@ -1055,6 +1055,7 @@ const WayfinderCrawler = (() => {
           triangles,
           inSeedHood: isSeedArt || inSeedHood,
           distinctTypes,
+          pathTypes: pTypes ? [...pTypes] : [],
           inDeg: node.inDeg,
         });
       }
@@ -1458,6 +1459,37 @@ const WayfinderCrawler = (() => {
     if (!opts.strictDiversity && picked.length < needed && discoveryPool.length > picked.length) {
       picked = selectMMR(discoveryPool, needed, options);
     }
+    const SIGNAL_LABELS = [
+      ["producer", "Shared producer"],
+      ["writer", "Shared writer"],
+      ["imprint_label", "Indie label"],
+      ["album_sibling", "Album sibling"],
+      ["track_sim", "Similar track"],
+      ["related_artist", "Same scene"],
+      ["featured_artist", "Collaborator"],
+      ["primary_artist", "Seed artist"],
+    ];
+    const explainPick = (p) => {
+      const raw = new Set(p.pathTypes || []);
+      const signals = [];
+      for (const [key, label] of SIGNAL_LABELS) {
+        if (raw.has(key)) signals.push(label);
+        if (signals.length >= 2) break;
+      }
+      if (!signals.length) signals.push(p.inSeedHood ? "Same scene" : "Graph match");
+      const vibePct = fin(p.vibeGate) ? Math.round(clamp(p.vibeGate, 0, 1) * 100) : null;
+      const label = vibePct != null ? `${signals[0]} · ${vibePct}% vibe` : signals[0];
+      return { label, signals, vibePct, round: p.round || 1, isSeed: false };
+    };
+
+    const explanations = Object.create(null);
+    for (const st of finalSeedTracks) {
+      if (st?.uri) explanations[st.uri] = { label: "Seed", signals: ["Seed"], vibePct: 100, round: 0, isSeed: true };
+    }
+    for (const p of picked) {
+      if (p.track?.uri && !explanations[p.track.uri]) explanations[p.track.uri] = explainPick(p);
+    }
+
     const tracks = [...finalSeedTracks, ...picked.map((p) => p.track)];
     const roundBreakdown = { 0: finalSeedTracks.length, 1: 0, 2: 0, 3: 0, 4: 0 };
     for (const p of picked) {
@@ -1467,6 +1499,7 @@ const WayfinderCrawler = (() => {
 
     return {
       tracks,
+      explanations,
       vibeModel,
       stats: {
         mode,

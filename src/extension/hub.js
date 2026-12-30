@@ -45,7 +45,7 @@ export function createHubController({
       onRollback: () => playlists.run(uri, () => playlists.recover(uri, true)),
       onUndo: () => playlists.run(uri, () => playlists.restore(uri)),
       onCrawlHere: () => openCrawler([uri]),
-      onAddTray: async () => { await addToTray([uri]); syncBarAndHub(); },
+      onAddTray: async () => { await addToTray([uri]); refreshOpenHub(); },
       onOpenTray: () => openCrawler([]),
     };
   }
@@ -68,14 +68,37 @@ export function createHubController({
     }
   }
 
+  let hubReqSeq = 0;
+  async function refreshOpenHub() {
+    if (!WayfinderUI.isHubOpen?.()) return;
+    const uri = activePlaylistUri();
+    const seq = ++hubReqSeq;
+    const meta = uri ? await loadHubMeta(uri) : null;
+    if (seq === hubReqSeq && activePlaylistUri() === uri && WayfinderUI.isHubOpen?.()) {
+      WayfinderUI.refreshHub?.(makeHubContext(uri, meta));
+    }
+  }
+
   async function openHub(preferredTab) {
     const uri = activePlaylistUri();
     WayfinderUI.toggleHub?.(makeHubContext(uri), preferredTab);
-    if (!uri) return;
+    if (!uri || !WayfinderUI.isHubOpen?.()) return;
+    const seq = ++hubReqSeq;
     const meta = await loadHubMeta(uri);
-    if (activePlaylistUri() === uri) {
+    if (seq === hubReqSeq && activePlaylistUri() === uri && WayfinderUI.isHubOpen?.()) {
       WayfinderUI.refreshHub?.(makeHubContext(uri, meta));
     }
+  }
+
+  function isOwnNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    return Boolean(
+      node.classList?.contains("wayfinder-hub") ||
+      node.classList?.contains("wayfinder-stack") ||
+      node.classList?.contains("wayfinder-bar-btn") ||
+      node.classList?.contains("wayfinder-year") ||
+      node.closest?.(".wayfinder-hub, .wayfinder-stack, .wayfinder-confirm, .wayfinder-year")
+    );
   }
 
   function syncBarAndHub() {
@@ -102,12 +125,8 @@ export function createHubController({
         bar.append(btn);
       }
       const dot = /** @type {HTMLElement | null} */ (btn.querySelector(".wayfinder-bar-dot"));
-      if (dot) dot.style.display = playlists.canResume(uri) ? "" : "none";
-    }
-    if (WayfinderUI.isHubOpen?.()) {
-      loadHubMeta(uri).then((meta) => {
-        if (activePlaylistUri() === uri && WayfinderUI.isHubOpen?.()) WayfinderUI.refreshHub?.(makeHubContext(uri, meta));
-      }).catch(() => {});
+      const wantDisplay = playlists.canResume(uri) ? "" : "none";
+      if (dot && dot.style.display !== wantDisplay) dot.style.display = wantDisplay;
     }
   }
 
@@ -115,10 +134,28 @@ export function createHubController({
     let barTimer = null;
     const scheduleBar = () => {
       if (barTimer) return;
-      barTimer = setTimeout(() => { barTimer = null; syncBarAndHub(); }, 180);
+      barTimer = setTimeout(() => { barTimer = null; syncBarAndHub(); }, 250);
     };
-    const obs = new MutationObserver(scheduleBar);
-    if (document.body) obs.observe(document.body, { childList: true, subtree: true });
+    const obs = new MutationObserver((muts) => {
+      const uri = activePlaylistUri();
+      if (!uri) return;
+      // Ignore mutations created by Wayfinder itself (Hub drawer, toasts, bar button, year cells).
+      if (Array.isArray(muts) && muts.length) {
+        const relevant = muts.some((m) => {
+          if (isOwnNode(m.target)) return false;
+          const touched = [...(m.addedNodes || []), ...(m.removedNodes || [])];
+          if (touched.length && touched.every(isOwnNode)) return false;
+          return true;
+        });
+        if (!relevant) return;
+      }
+      // Only schedule if the action bar button isn't mounted yet.
+      const bar = document.querySelector('[data-testid="action-bar-row"]');
+      if (bar && bar.querySelector(".wayfinder-bar-btn")) return;
+      scheduleBar();
+    });
+    const target = document.querySelector(".Root__main-view") || document.body;
+    if (target) obs.observe(target, { childList: true, subtree: true });
     Platform.History?.listen?.(() => {
       WayfinderUI.closeHub?.();
       scheduleBar();
@@ -126,5 +163,5 @@ export function createHubController({
     scheduleBar();
   }
 
-  return { activePlaylistUri, makeHubContext, loadHubMeta, openHub, syncBarAndHub };
+  return { activePlaylistUri, makeHubContext, loadHubMeta, openHub, syncBarAndHub, refreshOpenHub };
 }

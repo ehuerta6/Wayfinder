@@ -314,3 +314,19 @@ test("crawl stops immediately with AbortError when signal aborts", async () => {
   ).rejects.toThrow("Search cancelled");
   expect(artistCalls).toBe(1);
 });
+
+test("crawl returns explainable match labels for seeds and discovered tracks", async () => {
+  const seed = ref("seed");
+  const disc = { ...ref("disc"), artistIds: ["spotify:artist:B"], artists: ["Friend"] };
+  const result = await Crawler.crawl([{ type: "track", track: seed }], {
+    async getArtistGraph(uri) {
+      if (uri === "spotify:artist:A") {
+        return { name: "Solo", genres: ["house"], topTracks: [], relatedArtists: [{ uri: "spotify:artist:B", name: "Friend" }], albums: [] };
+      }
+      return { name: "Friend", genres: ["house"], topTracks: [disc], relatedArtists: [], albums: [] };
+    },
+  }, { rounds: 2, targetSize: 10, includeSeeds: true });
+  expect(result.explanations[seed.uri]?.label).toBe("Seed");
+  expect(result.explanations[disc.uri]?.label).toContain("vibe");
+  expect(result.explanations[disc.uri]?.isSeed).toBe(false);
+});

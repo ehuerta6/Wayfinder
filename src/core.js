@@ -2,7 +2,7 @@
 // Models tempo/meter, rhythmic/groove family, boundary runway (Outro -> Intro),
 // vocal-clash & wall-of-sound density mud avoidance, directional Camelot harmony,
 // and adaptive energy arcs. Runs inside Spicetify and under Bun/Node for tests.
-const WayfinderCore = (() => {
+function buildWayfinderCore() {
   const num = (x) => typeof x === "number" && Number.isFinite(x);
   const clip = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
   const ramp = (x, lo, hi) => clip((x - lo) / (hi - lo), 0, 1);
@@ -3186,5 +3186,7 @@ const WayfinderCore = (() => {
     analyzeTransitions,
     check,
   };
-})();
+}
+const _builtCore = buildWayfinderCore();
+const WayfinderCore = Object.assign(_builtCore, { _factory: buildWayfinderCore, _defaultOrder: _builtCore.order });
 if (typeof module !== "undefined") module.exports = WayfinderCore;

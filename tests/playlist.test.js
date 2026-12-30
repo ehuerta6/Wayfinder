@@ -793,7 +793,7 @@ test("undo persists across reloads in sessionStorage and still rejects changed p
   expect(c2.playlists.canUndo(uri)).toBe(false);
 });
 
-test("syncBarAndHub skips playlist reads when Hub is closed and openHub uses lightweight getMetadata", async () => {
+test("syncBarAndHub skips playlist reads when Hub is closed, openHub uses lightweight getMetadata, and DOM mutations while Hub is open never loop", async () => {
   let triggerMutation;
   class FakeObserver {
     constructor(cb) { triggerMutation = cb; }
@@ -804,12 +804,19 @@ test("syncBarAndHub skips playlist reads when Hub is closed and openHub uses lig
     window: { location: { pathname: "/playlist/original" } },
     document: { querySelector: () => null },
   });
-  triggerMutation();
-  triggerMutation();
+  triggerMutation([]);
+  triggerMutation([]);
   expect(c.reads).toBe(0);
   expect(c.metaReads).toBe(0);
 
   await c.window.Wayfinder.openHub();
+  expect(c.reads).toBe(0);
+  expect(c.metaReads).toBe(1);
+
+  // Subsequent DOM mutations (including Hub's own DOM nodes) must NOT re-fetch metadata or re-render in a loop
+  const hubNode = { nodeType: 1, classList: { contains: (cls) => cls === "wayfinder-hub" } };
+  triggerMutation([{ target: hubNode, addedNodes: [hubNode], removedNodes: [] }]);
+  triggerMutation([{ target: { nodeType: 1 }, addedNodes: [], removedNodes: [] }]);
   expect(c.reads).toBe(0);
   expect(c.metaReads).toBe(1);
 });
