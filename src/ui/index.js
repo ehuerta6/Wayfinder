@@ -1,4 +1,3 @@
-// Wayfinder UI: docked progress, persistent banners, Hub drawer, and review modals.
 import WayfinderCore from "../core.js";
 import WayfinderFilter from "../filter.js";
 import WayfinderTransitions from "../transitions.js";
@@ -9,11 +8,10 @@ import { createFilterModal } from "./filter-modal.js";
 import { crawlerModal } from "./crawler-modal.js";
 import { createCrawlerPreviewModal } from "./crawler-preview-modal.js";
 import { createTuneModal } from "./tune-modal.js";
-
 export function createUI({
   Core = WayfinderCore,
   Filter = WayfinderFilter,
-  Transitions = WayfinderTransitions,
+  Transitions = WayfinderTransitions
 } = {}) {
   injectStyles(document);
   const hud = createHud();
@@ -23,6 +21,6 @@ export function createUI({
     crawlerModal,
     crawlerPreviewModal: createCrawlerPreviewModal(Core),
     tune: createTuneModal(Transitions),
-    ...hud,
+    ...hud
   };
 }

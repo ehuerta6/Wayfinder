@@ -1,4 +1,3 @@
-// Scoped Wayfinder UI styles (injected once per document).
 export const UI_CSS = `
 :root{
   --wayfinder-bg:var(--spice-card,var(--spice-main-elevated,#1d1d1d));
@@ -54,7 +53,6 @@ dialog.wayfinder-confirm{margin:auto;padding:22px;width:min(510px,calc(100vw - 2
 .wayfinder-filter .wayfinder-pills:empty{display:none}
 .wayfinder-filter button:disabled{opacity:.58;cursor:default}
 
-/* Guided Crawler Modal */
 dialog.wayfinder-confirm.wayfinder-tray{width:min(580px,calc(100vw - 24px));background:linear-gradient(160deg,#222349,var(--wayfinder-bg) 30%)}
 .wayfinder-tray input[type=search]{display:block;width:100%;box-sizing:border-box;padding:12px 15px;border:1px solid #ffffff40;background:var(--wayfinder-surface);color:var(--wayfinder-text);border-radius:12px;font:inherit;font-size:15px;color-scheme:dark;margin:14px 0 8px}
 .wayfinder-tray input[type=search]:focus{outline:2px solid #83ddff;outline-offset:1px}
@@ -90,7 +88,6 @@ dialog.wayfinder-confirm.wayfinder-tray{width:min(580px,calc(100vw - 24px));back
 .wayfinder-tray footer{margin-top:14px;padding-top:8px}
 .wayfinder-tray button:disabled{opacity:.5;cursor:default}
 
-/* Tune Transitions Studio (Phase 3) */
 dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-confirm .wayfinder-listen,.wayfinder-confirm .wayfinder-nav,.wayfinder-confirm .wayfinder-tabs{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .wayfinder-confirm .wayfinder-tabs{margin:10px 0 6px}
@@ -113,7 +110,6 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-confirm .wayfinder-badge.is-edit{background:#3b3119;color:#f5c56b}
 .wayfinder-confirm .wayfinder-badge.is-saved{background:#222957;color:#92aaff}
 
-/* 2-Lane Visual Overlap Timeline */
 .wayfinder-tl{background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:10px;padding:10px 12px;margin:10px 0 8px}
 .wayfinder-tl-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:12px;font-variant-numeric:tabular-nums;flex-wrap:wrap}
 .wayfinder-tl-dur{color:#bacaff;font-weight:700}
@@ -179,8 +175,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-confirm footer button:last-child:hover:not(:disabled){background:var(--wayfinder-accent-hi)}
 .wayfinder-confirm button:focus-visible{outline:2px solid white;outline-offset:3px}
 
-/* Progress Dock & Persistent Calm Banner (Phase 1) */
-.wayfinder-stack{position:fixed;z-index:99999;bottom:104px;left:50%;transform:translateX(-50%);width:min(400px,92vw);pointer-events:none;display:flex;flex-direction:column;gap:8px}
+.wayfinder-stack{position:fixed;z-index:99999;bottom:108px;right:20px;left:auto;width:min(400px,calc(100vw - 40px));pointer-events:none;display:flex;flex-direction:column;gap:8px}
 .wayfinder-progress{gap:14px;border-radius:12px;padding:13px 16px;font-size:14px;pointer-events:auto}
 .wayfinder-progress .wayfinder-mark{width:42px;height:28px}
 .wayfinder-progress-body{flex:1;min-width:0}
@@ -202,7 +197,6 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-banner-acts button.is-primary{background:var(--wayfinder-accent);border-color:transparent;color:var(--wayfinder-accent-fg)}
 .wayfinder-banner-acts button.is-primary:hover{background:var(--wayfinder-accent-hi)}
 
-/* Playlist Action Bar Button & Right-Side Hub Drawer (Phase 2) */
 .wayfinder-bar-btn{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 14px;border-radius:999px;border:1px solid rgba(255,255,255,.22);background:rgba(85,119,255,.14);color:#eef3ff;font:inherit;font-size:13px;font-weight:700;cursor:pointer;margin-left:4px;position:relative;transition:background .15s,border-color .15s,transform .1s}
 .wayfinder-bar-btn:hover{background:rgba(85,119,255,.26);border-color:#92aaff}
 .wayfinder-bar-btn:active{transform:scale(.98)}
@@ -270,8 +264,12 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-preview-badges{display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex:0 0 auto}
 .wayfinder-preview-badges small{font-size:11px;color:#a7a7a7}
 .wayfinder-why-pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(29,185,84,.14);color:#6ee7a0;border:1px solid rgba(29,185,84,.28);white-space:nowrap}
+.wayfinder-presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)}
+.wayfinder-presets button{background:var(--wayfinder-elev);color:var(--wayfinder-text);border:1px solid var(--wayfinder-border);padding:4px 10px;min-height:28px;font-size:12px;border-radius:999px}
+.wayfinder-presets button:hover:not(:disabled){background:var(--wayfinder-hover);border-color:#92aaff}
+.wayfinder-rec-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding:6px 10px;border-radius:8px;background:rgba(101,220,255,.10);border:1px solid rgba(101,220,255,.28);font-size:12px;color:var(--wayfinder-text)}
+.wayfinder-rec-bar button{background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg);padding:4px 10px;min-height:26px;font-size:12px;border-radius:999px;flex:none}
 `;
-
 export function injectStyles(doc = document) {
   const style = doc.createElement("style");
   style.textContent = UI_CSS;

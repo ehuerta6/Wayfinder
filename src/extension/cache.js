@@ -1,11 +1,8 @@
-// IndexedDB cache (dj-mix-audio-cache v2) for audio features and track credits.
 export function createCache() {
-  // --- Local Audio-Features & Credits Cache (IndexedDB with in-memory fallback) ---
-  const memCache = new Map();
-  const creditsMem = new Map();
-  const CREDITS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+  const memCache =  new Map();
+  const creditsMem =  new Map();
+  const CREDITS_TTL_MS = 30 * 24 * 60 * 60 * 1e3;
   let dbPromise = null;
-
   function openCacheDB() {
     if (dbPromise) return dbPromise;
     if (typeof indexedDB === "undefined") return Promise.resolve(null);
@@ -25,9 +22,8 @@ export function createCache() {
     });
     return dbPromise;
   }
-
   async function cacheGet(ids) {
-    const found = Object.create(null);
+    const found =  Object.create(null);
     const missing = [];
     for (const id of ids) {
       if (memCache.has(id)) found[id] = memCache.get(id);
@@ -44,18 +40,22 @@ export function createCache() {
         for (const id of missing) {
           const req = store.get(id);
           req.onsuccess = () => {
-            if (req.result) { found[id] = req.result; memCache.set(id, req.result); }
-            if (--left === 0) resolve(undefined);
+            if (req.result) {
+              found[id] = req.result;
+              memCache.set(id, req.result);
+            }
+            if (--left === 0) resolve(void 0);
           };
-          req.onerror = () => { if (--left === 0) resolve(undefined); };
+          req.onerror = () => {
+            if (--left === 0) resolve(void 0);
+          };
         }
       } catch {
-        resolve(undefined);
+        resolve(void 0);
       }
     });
     return found;
   }
-
   async function cachePut(entries) {
     const keys = Object.keys(entries);
     if (!keys.length) return;
@@ -67,14 +67,13 @@ export function createCache() {
         const tx = db.transaction("features", "readwrite");
         const store = tx.objectStore("features");
         for (const k of keys) store.put(entries[k], k);
-        tx.oncomplete = () => resolve(undefined);
-        tx.onerror = tx.onabort = () => resolve(undefined);
+        tx.oncomplete = () => resolve(void 0);
+        tx.onerror = tx.onabort = () => resolve(void 0);
       } catch {
-        resolve(undefined);
+        resolve(void 0);
       }
     });
   }
-
   const creditsCache = {
     async get(id) {
       if (!id) return null;
@@ -91,9 +90,15 @@ export function createCache() {
           const req = tx.objectStore("credits").get(id);
           req.onsuccess = () => {
             const rec = req.result;
-            if (!rec || !Array.isArray(rec.credits) || !Number.isFinite(rec.ts)) { resolve(null); return; }
+            if (!rec || !Array.isArray(rec.credits) || !Number.isFinite(rec.ts)) {
+              resolve(null);
+              return;
+            }
             if (Date.now() - rec.ts > CREDITS_TTL_MS) {
-              try { db.transaction("credits", "readwrite").objectStore("credits").delete(id); } catch { /* ignore */ }
+              try {
+                db.transaction("credits", "readwrite").objectStore("credits").delete(id);
+              } catch {
+              }
               resolve(null);
               return;
             }
@@ -116,14 +121,13 @@ export function createCache() {
         try {
           const tx = db.transaction("credits", "readwrite");
           tx.objectStore("credits").put(rec, id);
-          tx.oncomplete = () => resolve(undefined);
-          tx.onerror = tx.onabort = () => resolve(undefined);
+          tx.oncomplete = () => resolve(void 0);
+          tx.onerror = tx.onabort = () => resolve(void 0);
         } catch {
-          resolve(undefined);
+          resolve(void 0);
         }
       });
-    },
+    }
   };
-
   return { cacheGet, cachePut, creditsCache };
 }

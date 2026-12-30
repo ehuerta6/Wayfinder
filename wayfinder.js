@@ -2462,8 +2462,8 @@ SOFTWARE.
             const cap = anchorEnds ? Math.min(48, Math.floor(sorted.length / 6)) : 0;
             anchorPin = cap;
             if (cap) {
-              const ends = [[buckets[0], targets[0]], [buckets[numSec - 1], targets[m - 1]]];
-              for (const [bucket, aim] of ends) {
+              const ends = [{ bucket: buckets[0], aim: targets[0] }, { bucket: buckets[numSec - 1], aim: targets[m - 1] }];
+              for (const { bucket, aim } of ends) {
                 const start = clip(Math.round(aim * sorted.length - cap / 2), 0, sorted.length - cap);
                 bucket.push(...sorted.splice(start, cap));
               }
@@ -3238,10 +3238,7 @@ SOFTWARE.
             const g = String(raw || "").trim();
             if (!g) continue;
             for (const [sg, re] of SUPER_GENRE_RULES) {
-              if (
-                /** @type {RegExp} */
-                re.test(g)
-              ) set.add(sg);
+              if (re instanceof RegExp && re.test(g)) set.add(sg);
             }
           }
           return set;
@@ -3576,7 +3573,6 @@ SOFTWARE.
             }
             return count;
           }
-          // Andersen-Chung-Lang Local Approximate PPR Push with bridge-degree dampening & feature-hop firewall
           runApproxPPR(seedDist, { alpha = 0.28, eps = 1e-4, gamma = 0.8, seedArtistIds = /* @__PURE__ */ new Set(), seedTrackUris = /* @__PURE__ */ new Set() } = {}) {
             const p = /* @__PURE__ */ new Map();
             const r = /* @__PURE__ */ new Map();
@@ -4317,16 +4313,15 @@ SOFTWARE.
             }
             let { picked: picked2, discoveryPool: discoveryPool2 } = selectStrict();
             if (adaptive && picked2.length < needed2 && candidates.length > enrichPool2.length) {
-              let rankByArtist2 = function(c) {
+              const counts = /* @__PURE__ */ new Map();
+              const rankByArtist = (c) => {
                 const key = artistKey(c.track);
                 const rank = counts.get(key) || 0;
                 counts.set(key, rank + 1);
                 return { c, rank };
               };
-              var rankByArtist = rankByArtist2;
-              const counts = /* @__PURE__ */ new Map();
-              picked2.forEach(rankByArtist2);
-              const next = candidates.slice(enrichPool2.length).map(rankByArtist2).sort((a, b) => a.rank - b.rank).slice(0, Math.max(100, targetSize)).map((x) => x.c);
+              picked2.forEach(rankByArtist);
+              const next = candidates.slice(enrichPool2.length).map(rankByArtist).sort((a, b) => a.rank - b.rank).slice(0, Math.max(100, targetSize)).map((x) => x.c);
               await hydrate(next);
               enrichPool2.push(...next);
               matches.push(...next.filter(eligible));
@@ -4387,7 +4382,6 @@ SOFTWARE.
               artistsExpanded: expandedArtists.size,
               albumsScanned: expandedAlbums.size,
               playlistsScanned: 0,
-              // Zero user playlists crawled
               graphTracks: [...graph.nodes.values()].filter((n) => n.type === "track").length,
               graphArtists: [...graph.nodes.values()].filter((n) => n.type === "artist").length,
               selectedCount: tracks.length,
@@ -4934,7 +4928,6 @@ SOFTWARE.
               }
               return gqlTr || null;
             }),
-            // A missing genre is unknown. Avoid loading discography and top-track fallbacks for filters.
             getArtistGenres: (uri) => cached(`genres:${uri}`, async () => {
               if (!/^spotify:artist:[a-zA-Z0-9]+$/.test(uri)) return null;
               const known = mem.get(`art:${uri}`)?.genres;
@@ -5080,7 +5073,6 @@ SOFTWARE.
               }
               return credits;
             }),
-            // Only used when the user explicitly picks one of their own playlists as a seed
             getPlaylistTracks: async (playlistUri) => {
               let contents;
               try {
@@ -5152,6 +5144,129 @@ SOFTWARE.
         const length = (t) => t.duration?.milliseconds ?? t.durationMs;
         const context = (a, b) => ({ trackAUid: a.uid, trackBUid: b.uid });
         const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const PHRASE_BARS = /* @__PURE__ */ new Set([2, 4, 8, 16]);
+        function parseCam(c) {
+          if (!c) return null;
+          if (typeof c === "object" && Number.isInteger(c.n) && (c.l === "A" || c.l === "B")) return c;
+          const m = /^(\d{1,2})([AB])$/.exec(String(c).trim().toUpperCase());
+          return m && +m[1] >= 1 && +m[1] <= 12 ? { n: +m[1], l: m[2] } : null;
+        }
+        const camStr = (c) => {
+          const p = parseCam(c);
+          return p ? `${p.n}${p.l}` : "";
+        };
+        function foldedBpmGap(bpmA, bpmB) {
+          if (!finite(bpmA) || bpmA <= 0 || !finite(bpmB) || bpmB <= 0) return { pct: null, mult: 1 };
+          let bestPct = Infinity;
+          let bestMult = 1;
+          for (const mult of [1, 2, 0.5]) {
+            const bm = bpmB * mult;
+            const pct = Math.abs(bm - bpmA) / Math.sqrt(bpmA * bm);
+            if (pct < bestPct) {
+              bestPct = pct;
+              bestMult = mult;
+            }
+          }
+          return { pct: bestPct, mult: bestMult };
+        }
+        function classifyKey(a, b) {
+          const ca = parseCam(a?.cam);
+          const cb = parseCam(b?.cam);
+          if (!ca || !cb) return { status: "unknown", label: "", relative: false };
+          const dn = (cb.n - ca.n + 12) % 12;
+          const same = ca.l === cb.l;
+          const label = `${ca.n}${ca.l} \u2192 ${cb.n}${cb.l}`;
+          if (same && (dn === 0 || dn === 1 || dn === 11)) return { status: "match", label, relative: false };
+          if (!same && dn === 0) return { status: "match", label, relative: true };
+          if (same && (dn === 2 || dn === 7)) return { status: "energy", label, relative: false };
+          if (ca.l === "A" && cb.l === "B" && dn === 1 || ca.l === "B" && cb.l === "A" && dn === 11) return { status: "energy", label, relative: false };
+          return { status: "clash", label, relative: false };
+        }
+        function boundaryBounds(a, b) {
+          const lenA = length(a);
+          const lenB = length(b);
+          const minStartA = finite(lenA) && lenA > 0 ? Math.max(0, lenA - Math.min(36e3, Math.round(lenA * 0.28))) : 0;
+          const minEndA = finite(lenA) && lenA > 0 ? Math.max(0, lenA - Math.min(18e3, Math.round(lenA * 0.16))) : 0;
+          const maxStartB = finite(lenB) && lenB > 0 ? Math.min(2e4, Math.round(lenB * 0.16)) : Infinity;
+          return { lenA, lenB, minStartA, minEndA, maxStartB };
+        }
+        function hasMidSongIssue(a, b, o) {
+          if (!o) return false;
+          const { minStartA, minEndA, maxStartB } = boundaryBounds(a, b);
+          const endA = o.startAMs + o.durationMs;
+          return o.startAMs < minStartA || endA < minEndA || o.startBMs > maxStartB;
+        }
+        function midLine(lines, t) {
+          return !!lines && lines.some(([s, e]) => s < t && t < e);
+        }
+        function analyzePair(a, b, o, clash = null, lyricsKnown = true) {
+          const bpmA = finite(a?.bpm) && a.bpm > 0 ? a.bpm : null;
+          const bpmB = finite(b?.bpm) && b.bpm > 0 ? b.bpm : null;
+          const { pct: bpmGap, mult: bpmMult } = foldedBpmGap(bpmA, bpmB);
+          const speedStretch = o?.isBeatmatched && finite(o.speedB) && o.speedB > 0 ? Math.abs(o.speedB - 1) : null;
+          const stretch = speedStretch != null ? speedStretch : bpmGap ?? 0;
+          const key = classifyKey(a, b);
+          const meterClash = finite(a?.timeSignature) && a.timeSignature > 0 && finite(b?.timeSignature) && b.timeSignature > 0 && a.timeSignature !== b.timeSignature;
+          const percussive = finite(a?.instrumentalness) && a.instrumentalness >= 0.65 && finite(b?.instrumentalness) && b.instrumentalness >= 0.65;
+          const lenA = length(a);
+          const lenB = length(b);
+          const minLen = finite(lenA) && finite(lenB) ? Math.min(lenA, lenB) : finite(lenA) ? lenA : finite(lenB) ? lenB : Infinity;
+          const veryShort = minLen < 125e3;
+          const shortTrack = minLen < 155e3;
+          const speechHeavy = (finite(a?.speechiness) && a.speechiness >= 0.22 || finite(b?.speechiness) && b.speechiness >= 0.22) && !percussive;
+          const verySpeechHeavy = (finite(a?.speechiness) && a.speechiness >= 0.33 || finite(b?.speechiness) && b.speechiness >= 0.33) && !percussive;
+          const bothVocal = finite(a?.instrumentalness) && a.instrumentalness < 0.15 && finite(b?.instrumentalness) && b.instrumentalness < 0.15;
+          const anyVocal = finite(a?.instrumentalness) && a.instrumentalness < 0.2 || finite(b?.instrumentalness) && b.instrumentalness < 0.2;
+          const midSong = hasMidSongIssue(a, b, o);
+          let maxSafeBars = 16;
+          if (meterClash) maxSafeBars = 2;
+          else if (stretch > 0.08) maxSafeBars = 2;
+          else if (stretch > 0.06) maxSafeBars = 4;
+          else if (stretch > 0.03) maxSafeBars = 8;
+          if (veryShort) maxSafeBars = Math.min(maxSafeBars, 2);
+          else if (shortTrack) maxSafeBars = Math.min(maxSafeBars, 4);
+          if (verySpeechHeavy) maxSafeBars = Math.min(maxSafeBars, 2);
+          else if (speechHeavy) maxSafeBars = Math.min(maxSafeBars, 4);
+          if (key.status === "clash" && !percussive) maxSafeBars = Math.min(maxSafeBars, 2);
+          else if (key.status === "energy" && !percussive) maxSafeBars = Math.min(maxSafeBars, 4);
+          else if (key.relative && anyVocal && !percussive) maxSafeBars = Math.min(maxSafeBars, 4);
+          if (!lyricsKnown && bothVocal && !percussive) maxSafeBars = Math.min(maxSafeBars, 4);
+          if (clash != null && clash >= 350) maxSafeBars = Math.min(maxSafeBars, 4);
+          let maxSafeFreeMs = meterClash || stretch > 0.08 || key.status === "clash" && !percussive ? 2500 : 8e3;
+          if (veryShort || verySpeechHeavy) maxSafeFreeMs = Math.min(maxSafeFreeMs, 3e3);
+          else if (shortTrack || speechHeavy || !lyricsKnown && bothVocal) maxSafeFreeMs = Math.min(maxSafeFreeMs, 4500);
+          return {
+            bpmA,
+            bpmB,
+            bpmGap,
+            bpmMult,
+            stretch,
+            key,
+            meterClash,
+            percussive,
+            veryShort,
+            shortTrack,
+            speechHeavy,
+            bothVocal,
+            midSong,
+            maxSafeBars,
+            maxSafeFreeMs
+          };
+        }
+        function needsAttention(a, b, o, linesA, linesB) {
+          if (!o) return false;
+          const clash = clashMs(o, linesA, linesB);
+          if (clash != null && clash >= 350) return true;
+          const info = analyzePair(a, b, o, clash, !!(linesA && linesB));
+          if (info.midSong) return true;
+          if (o.isBeatmatched) {
+            if (o.durationBars > info.maxSafeBars) return true;
+            if (o.durationBars >= 3 && !PHRASE_BARS.has(o.durationBars)) return true;
+          } else if (o.durationMs > info.maxSafeFreeMs) {
+            return true;
+          }
+          return false;
+        }
         function intervals(lyrics, duration) {
           if (!["LINE_SYNCED", "SYLLABLE_SYNCED"].includes(lyrics?.syncType) || !Array.isArray(lyrics.lines) || !finite(duration)) return null;
           const result = [];
@@ -5201,47 +5316,185 @@ SOFTWARE.
             overlap: { ...o, trackARowId: a.uid, trackBRowId: b.uid }
           };
         }
-        function plan(a, b, current, candidates, linesA, linesB) {
+        function recommendStyle(a, b, o, clash, availableStyles = []) {
+          if (!o || !Array.isArray(availableStyles) || !availableStyles.length) return null;
+          const byId = new Map(availableStyles.map((s) => [s.id, s]));
+          const pick = (ids, reason) => {
+            for (const id of ids) {
+              if (byId.has(id)) return { id, name: byId.get(id).name, reason };
+            }
+            return null;
+          };
+          const info = analyzePair(a, b, o, clash);
+          if (o.durationMs <= 1500) {
+            return pick([11, 6, 8, 1], "Short transition \u2014 clean cut");
+          }
+          if (info.meterClash) {
+            return pick([6, 8, 11, 1], "Time signature change \u2014 echo or filter exit");
+          }
+          if (info.stretch > 0.08 || !o.isBeatmatched) {
+            const pct = info.stretch > 0.08 ? ` (${Math.round(info.stretch * 100)}% tempo gap)` : "";
+            return pick([8, 6, 11, 1], `Free timing / tempo shift${pct} \u2014 filter or echo exit`);
+          }
+          if (info.key.status === "clash" && !info.percussive) {
+            return pick([6, 8, 5, 11], `Key clash (${info.key.label}) \u2014 short echo or filter exit`);
+          }
+          if (clash != null && clash >= 200) {
+            return pick([5, 6, 8, 2], "Vocal overlap \u2014 clear mids with filter or echo");
+          }
+          if (info.veryShort || info.speechHeavy && o.durationBars <= 2) {
+            return pick([6, 8, 11, 5], "Short or vocal-dense track \u2014 clean echo or filter exit");
+          }
+          if (info.key.status === "energy" || info.stretch > 0.06) {
+            const detail = info.key.status === "energy" ? `Harmonic lift (${info.key.label})` : `Moderate tempo stretch (${Math.round(info.stretch * 100)}%)`;
+            return pick([5, 2, 6, 3], `${detail} \u2014 tight EQ/filter swap`);
+          }
+          if (o.durationBars >= 8) {
+            const kTxt = info.key.status === "match" ? `In-key (${info.key.label}) ` : "";
+            return pick([3, 2, 5, 1], `${kTxt}long beatmatched blend \u2014 swap bass cleanly`);
+          }
+          if (o.durationBars >= 4) {
+            const kTxt = info.key.status === "match" ? `In-key (${info.key.label}) ` : "";
+            return pick([2, 3, 5, 1], `${kTxt}4-bar phrase blend \u2014 EQ or bass swap`);
+          }
+          return pick([6, 5, 11, 2], "Quick phrase handover \u2014 echo or filter exit");
+        }
+        function presetsFor(row, stats) {
+          const base = row?.base;
+          const o = base?.overlap;
+          if (!o || !row?.a || !row?.b) return [];
+          const maxMs = stats?.max > 0 ? stats.max : Infinity;
+          const styles = Array.isArray(stats?.styles) ? stats.styles : [];
+          const styleId = (ids) => {
+            for (const id of ids) {
+              if (styles.some((s) => s.id === id)) return id;
+            }
+            return base.preset?.id;
+          };
+          const withPreset = (id) => id == null ? base : { ...base, preset: { ...base.preset, id } };
+          const barMs = o.isBeatmatched && o.durationBars > 0 ? o.durationMs / o.durationBars : null;
+          const bounds = boundaryBounds(row.a, row.b);
+          const lenA = bounds.lenA;
+          const rawEndA = Math.min(lenA, o.startAMs + o.durationMs);
+          const endA = rawEndA < bounds.minEndA ? lenA : rawEndA;
+          const startBMs = o.startBMs > bounds.maxStartB ? 0 : o.startBMs;
+          const makeBeatPreset = (label, bars, preferredStyles) => {
+            if (!barMs) return null;
+            const durationMs = Math.round(barMs * bars);
+            if (durationMs > maxMs || durationMs <= 0) return null;
+            const startAMs = Math.max(0, Math.min(lenA - durationMs, Math.round(endA - durationMs)));
+            const next = { ...o, startAMs, startBMs, durationMs, durationBars: bars, isBeatmatched: true };
+            const rec = recipe(withPreset(styleId(preferredStyles)), row.a, row.b, next);
+            return rec ? { label, transition: rec } : null;
+          };
+          const makeFreePreset = (label, durationMs, preferredStyles) => {
+            if (durationMs > maxMs || durationMs <= 0) return null;
+            const startAMs = Math.max(0, Math.min(lenA - durationMs, Math.round(endA - durationMs)));
+            const next = { ...o, startAMs, startBMs, durationMs, durationBars: 0, isBeatmatched: false, speedB: 1 };
+            const rec = recipe(withPreset(styleId(preferredStyles)), row.a, row.b, next);
+            return rec ? { label, transition: rec } : null;
+          };
+          const list = barMs ? [
+            makeBeatPreset("8-bar Bass Swap", 8, [3, 2, 1]),
+            makeBeatPreset("4-bar EQ Swap", 4, [2, 3, 1]),
+            makeBeatPreset("4-bar Filter Out", 4, [5, 8, 6, 1]),
+            makeBeatPreset("2-bar Echo / Cut", 2, [6, 11, 5, 1])
+          ] : [
+            makeFreePreset("8s Blend", 8e3, [1, 2, 3]),
+            makeFreePreset("4s Filter Out", 4e3, [8, 5, 1]),
+            makeFreePreset("2s Echo Out", 2e3, [6, 8, 1]),
+            makeFreePreset("1s Hard Cut", 1e3, [11, 6, 1])
+          ];
+          return list.filter(Boolean);
+        }
+        function plan(a, b, current, candidates, linesA, linesB, opts = {}) {
           const original = current?.overlap;
           if (!original || original.trackAUri !== a.uri || original.trackBUri !== b.uri) return null;
+          const bounds = boundaryBounds(a, b);
+          const lyricsKnown = !!(linesA && linesB);
           const initial = clashMs(original, linesA, linesB);
-          if (initial == null || initial < 350) return null;
-          let best = null, cost = initial;
+          const hasVocalIssue = initial != null && initial >= 350;
+          const origInfo = analyzePair(a, b, original, initial, lyricsKnown);
+          const hasMidSong = origInfo.midSong;
+          const hasMusicalIssue = hasMidSong || (original.isBeatmatched ? original.durationBars > origInfo.maxSafeBars || original.durationBars >= 3 && !PHRASE_BARS.has(original.durationBars) : original.durationMs > origInfo.maxSafeFreeMs);
+          if (!hasVocalIssue && !hasMusicalIssue) return null;
+          const windowPenalty = (window2, conflict) => {
+            const info = analyzePair(a, b, window2, conflict, lyricsKnown);
+            let pen = (conflict ?? 0) * 2.5;
+            if (info.midSong) pen += 1e5;
+            if (midLine(linesA, window2.startAMs + window2.durationMs)) pen += 800;
+            if (midLine(linesB, window2.startBMs)) pen += 800;
+            if (window2.isBeatmatched) {
+              if (window2.durationBars > info.maxSafeBars) pen += (window2.durationBars - info.maxSafeBars) * 320;
+              if (window2.durationBars >= 3 && !PHRASE_BARS.has(window2.durationBars)) pen += 320;
+              if (PHRASE_BARS.has(window2.durationBars) && window2.durationBars >= 4) pen -= 40;
+              else if (window2.durationBars === 2) pen -= 15;
+            } else if (window2.durationMs > info.maxSafeFreeMs) {
+              pen += (window2.durationMs - info.maxSafeFreeMs) * 0.35;
+            }
+            return pen;
+          };
+          const initialPenalty = windowPenalty(original, initial);
+          let best = null, cost = initialPenalty;
           for (const base of [current, ...candidates]) {
-            let consider2 = function(window2) {
+            const consider = (window2) => {
               if (!fits(window2, a, b) || window2.durationMs > original.durationMs) return;
-              const conflict = clashMs(window2, linesA, linesB);
-              const lost = Math.max(0, original.startAMs + original.durationMs - window2.startAMs - window2.durationMs) + Math.max(0, window2.startBMs - original.startBMs);
               const exit = window2.startAMs + window2.durationMs;
-              if (exit < original.startAMs + original.durationMs && linesA.some(([s, e]) => s < exit && exit < e)) return;
-              if (window2.startBMs > original.startBMs && linesB.some(([s, e]) => s < window2.startBMs && window2.startBMs < e)) return;
-              const score = conflict + 0.09 * lost + 0.04 * (original.durationMs - window2.durationMs);
-              if (score >= cost || initial - conflict < 350) return;
+              if (window2.startAMs < bounds.minStartA || exit < bounds.minEndA || window2.startBMs > bounds.maxStartB) return;
+              const conflict = clashMs(window2, linesA, linesB);
+              if (hasVocalIssue && !hasMidSong && conflict != null && initial - conflict < 350) return;
+              if (!hasVocalIssue && !hasMidSong && initial != null && conflict != null && conflict > initial + 100) return;
+              if (linesA && exit < original.startAMs + original.durationMs && midLine(linesA, exit)) return;
+              if (linesB && window2.startBMs > original.startBMs && midLine(linesB, window2.startBMs)) return;
+              const lost = hasMidSong ? Math.max(0, bounds.lenA - exit) + window2.startBMs : Math.max(0, original.startAMs + original.durationMs - exit) + Math.max(0, window2.startBMs - original.startBMs);
+              const score = windowPenalty(window2, conflict) + 0.35 * lost + 0.04 * (original.durationMs - window2.durationMs);
+              if (score >= cost) return;
+              const recommendedStyle = opts?.styles ? recommendStyle(a, b, window2, conflict, opts.styles) : null;
+              const styledBase = recommendedStyle && (hasMusicalIssue || base.preset?.id === 1) ? { ...base, preset: { ...base.preset, id: recommendedStyle.id } } : base;
+              const transition = recipe(styledBase, a, b, window2);
+              if (!transition) return;
               cost = score;
-              best = { transition: recipe(base, a, b, window2), initial, conflict };
+              best = { transition, initial, conflict, recommendedStyle };
             };
-            var consider = consider2;
             const o = base?.overlap;
             if (!o || base.preset?.id == null || o.trackAUri !== a.uri || o.trackBUri !== b.uri) continue;
-            consider2(o);
+            consider(o);
             if (!o.isBeatmatched) {
-              const end = Math.min(length(a), o.startAMs + o.durationMs);
-              const exits = [end, ...linesA.map(([start]) => start).filter((t) => t <= end && t >= end - 3e4)];
-              const entries = [o.startBMs, ...linesB.map(([, stop]) => stop).filter((t) => t >= o.startBMs && t <= o.startBMs + 3e4)];
+              const end = Math.min(bounds.lenA, o.startAMs + o.durationMs);
+              const exits = [.../* @__PURE__ */ new Set([
+                bounds.lenA,
+                end,
+                ...(linesA || []).map(([start]) => start),
+                ...(linesA || []).map(([, stop]) => stop)
+              ])].filter((t) => finite(t) && t <= bounds.lenA && t >= bounds.minEndA);
+              const entries = [.../* @__PURE__ */ new Set([
+                0,
+                o.startBMs,
+                ...(linesB || []).map(([, stop]) => stop)
+              ])].filter((t) => finite(t) && t >= 0 && t <= bounds.maxStartB);
               for (const durationMs of [o.durationMs, 8e3, 4e3, 2e3, 1e3]) {
                 if (durationMs > o.durationMs) continue;
                 for (const exit of exits) for (const startBMs of entries)
-                  consider2({ ...o, startAMs: exit - durationMs, startBMs, durationMs, durationBars: 0 });
+                  consider({ ...o, startAMs: exit - durationMs, startBMs, durationMs, durationBars: 0 });
               }
               continue;
             }
             if (!finite(o.speedB) || o.speedB <= 0 || !Number.isInteger(o.durationBars) || o.durationBars < 2 || o.durationBars > 64 || !(o.durationMs > 0)) continue;
             const bar = o.durationMs / o.durationBars;
+            const lastVocalEndA = linesA?.at(-1)?.[1];
+            const introY = Math.ceil(-o.startBMs / (bar * o.speedB));
+            const yOffsets = [.../* @__PURE__ */ new Set([0, -1, 1, -2, 2, -4, 4, introY, introY + 1, introY + 2])];
             for (const n of /* @__PURE__ */ new Set([o.durationBars, 16, 8, 4, 2])) {
               if (n > o.durationBars) continue;
-              for (const x of [0, -2, 2, -4, 4, -8, 8, -16, 16, o.durationBars - n]) {
-                for (const y of [0, -2, 2, -4, 4, -8, 8, -16, 16]) {
-                  consider2({
+              const outroX = Math.floor((bounds.lenA - o.startAMs - n * bar) / bar);
+              const xSet = /* @__PURE__ */ new Set([0, -1, 1, -2, 2, -4, 4, -6, 6, o.durationBars - n, outroX, outroX - 1, outroX - 2, outroX - 4]);
+              if (finite(lastVocalEndA)) {
+                xSet.add(Math.ceil((lastVocalEndA - o.startAMs) / bar));
+                xSet.add(Math.floor((lastVocalEndA - o.startAMs) / bar));
+              }
+              for (const x of xSet) {
+                for (const y of yOffsets) {
+                  consider({
                     ...o,
                     startAMs: Math.round(o.startAMs + x * bar),
                     startBMs: Math.round(o.startBMs + y * bar * o.speedB),
@@ -5307,7 +5560,7 @@ SOFTWARE.
           }
           return verified;
         }
-        return { intervals, clashMs, plan, recipe, save, context, collision };
+        return { intervals, clashMs, plan, recipe, save, context, collision, recommendStyle, presetsFor, analyzePair, needsAttention, camStr };
       })();
       if (typeof module !== "undefined") module.exports = WayfinderTransitions3;
     }
@@ -5466,7 +5719,6 @@ dialog.wayfinder-confirm{margin:auto;padding:22px;width:min(510px,calc(100vw - 2
 .wayfinder-filter .wayfinder-pills:empty{display:none}
 .wayfinder-filter button:disabled{opacity:.58;cursor:default}
 
-/* Guided Crawler Modal */
 dialog.wayfinder-confirm.wayfinder-tray{width:min(580px,calc(100vw - 24px));background:linear-gradient(160deg,#222349,var(--wayfinder-bg) 30%)}
 .wayfinder-tray input[type=search]{display:block;width:100%;box-sizing:border-box;padding:12px 15px;border:1px solid #ffffff40;background:var(--wayfinder-surface);color:var(--wayfinder-text);border-radius:12px;font:inherit;font-size:15px;color-scheme:dark;margin:14px 0 8px}
 .wayfinder-tray input[type=search]:focus{outline:2px solid #83ddff;outline-offset:1px}
@@ -5502,7 +5754,6 @@ dialog.wayfinder-confirm.wayfinder-tray{width:min(580px,calc(100vw - 24px));back
 .wayfinder-tray footer{margin-top:14px;padding-top:8px}
 .wayfinder-tray button:disabled{opacity:.5;cursor:default}
 
-/* Tune Transitions Studio (Phase 3) */
 dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-confirm .wayfinder-listen,.wayfinder-confirm .wayfinder-nav,.wayfinder-confirm .wayfinder-tabs{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .wayfinder-confirm .wayfinder-tabs{margin:10px 0 6px}
@@ -5525,7 +5776,6 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-confirm .wayfinder-badge.is-edit{background:#3b3119;color:#f5c56b}
 .wayfinder-confirm .wayfinder-badge.is-saved{background:#222957;color:#92aaff}
 
-/* 2-Lane Visual Overlap Timeline */
 .wayfinder-tl{background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:10px;padding:10px 12px;margin:10px 0 8px}
 .wayfinder-tl-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:12px;font-variant-numeric:tabular-nums;flex-wrap:wrap}
 .wayfinder-tl-dur{color:#bacaff;font-weight:700}
@@ -5591,8 +5841,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-confirm footer button:last-child:hover:not(:disabled){background:var(--wayfinder-accent-hi)}
 .wayfinder-confirm button:focus-visible{outline:2px solid white;outline-offset:3px}
 
-/* Progress Dock & Persistent Calm Banner (Phase 1) */
-.wayfinder-stack{position:fixed;z-index:99999;bottom:104px;left:50%;transform:translateX(-50%);width:min(400px,92vw);pointer-events:none;display:flex;flex-direction:column;gap:8px}
+.wayfinder-stack{position:fixed;z-index:99999;bottom:108px;right:20px;left:auto;width:min(400px,calc(100vw - 40px));pointer-events:none;display:flex;flex-direction:column;gap:8px}
 .wayfinder-progress{gap:14px;border-radius:12px;padding:13px 16px;font-size:14px;pointer-events:auto}
 .wayfinder-progress .wayfinder-mark{width:42px;height:28px}
 .wayfinder-progress-body{flex:1;min-width:0}
@@ -5614,7 +5863,6 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-banner-acts button.is-primary{background:var(--wayfinder-accent);border-color:transparent;color:var(--wayfinder-accent-fg)}
 .wayfinder-banner-acts button.is-primary:hover{background:var(--wayfinder-accent-hi)}
 
-/* Playlist Action Bar Button & Right-Side Hub Drawer (Phase 2) */
 .wayfinder-bar-btn{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 14px;border-radius:999px;border:1px solid rgba(255,255,255,.22);background:rgba(85,119,255,.14);color:#eef3ff;font:inherit;font-size:13px;font-weight:700;cursor:pointer;margin-left:4px;position:relative;transition:background .15s,border-color .15s,transform .1s}
 .wayfinder-bar-btn:hover{background:rgba(85,119,255,.26);border-color:#92aaff}
 .wayfinder-bar-btn:active{transform:scale(.98)}
@@ -5682,6 +5930,11 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-preview-badges{display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex:0 0 auto}
 .wayfinder-preview-badges small{font-size:11px;color:#a7a7a7}
 .wayfinder-why-pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(29,185,84,.14);color:#6ee7a0;border:1px solid rgba(29,185,84,.28);white-space:nowrap}
+.wayfinder-presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)}
+.wayfinder-presets button{background:var(--wayfinder-elev);color:var(--wayfinder-text);border:1px solid var(--wayfinder-border);padding:4px 10px;min-height:28px;font-size:12px;border-radius:999px}
+.wayfinder-presets button:hover:not(:disabled){background:var(--wayfinder-hover);border-color:#92aaff}
+.wayfinder-rec-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding:6px 10px;border-radius:8px;background:rgba(101,220,255,.10);border:1px solid rgba(101,220,255,.28);font-size:12px;color:var(--wayfinder-text)}
+.wayfinder-rec-bar button{background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg);padding:4px 10px;min-height:26px;font-size:12px;border-radius:999px;flex:none}
 `;
   function injectStyles(doc = document) {
     const style = doc.createElement("style");
@@ -6044,17 +6297,17 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       table.setAttribute("aria-label", "Mix comparison");
       const pct = (x) => Math.round(x * 100) + "%";
       const metrics = [
-        ["Energy arc fit", (r) => r.arcFit == null ? "\u2014" : r.arcFit + "/100"],
-        ["Transition estimate", (r) => r.fluidityScore != null ? r.fluidityScore + "/100" : "\u2014"],
-        ["Basic Camelot matches", (r) => r.keyPairs ? pct(r.basicPairs / r.keyPairs) : "\u2014"],
-        ["Tempo jumps > 6% (folded)", (r) => r.bpmPairs ? r.badBpmJumps + " / " + r.bpmPairs : "\u2014"],
-        ["Avg. energy change", (r) => r.meanEnergyStep == null ? "\u2014" : pct(r.meanEnergyStep)],
-        ["Artist repeats", (r) => r.artistPairs ? String(r.artistPingPongs) : "\u2014"]
+        { name: "Energy arc fit", format: (r) => r.arcFit == null ? "\u2014" : r.arcFit + "/100" },
+        { name: "Transition estimate", format: (r) => r.fluidityScore != null ? r.fluidityScore + "/100" : "\u2014" },
+        { name: "Basic Camelot matches", format: (r) => r.keyPairs ? pct(r.basicPairs / r.keyPairs) : "\u2014" },
+        { name: "Tempo jumps > 6% (folded)", format: (r) => r.bpmPairs ? r.badBpmJumps + " / " + r.bpmPairs : "\u2014" },
+        { name: "Avg. energy change", format: (r) => r.meanEnergyStep == null ? "\u2014" : pct(r.meanEnergyStep) },
+        { name: "Artist repeats", format: (r) => r.artistPairs ? String(r.artistPingPongs) : "\u2014" }
       ];
       const head = element("tr");
       for (const text of ["Transitions", "Before", "After"]) head.append(element("th", text));
       table.append(head);
-      for (const [name, format] of metrics) {
+      for (const { name, format } of metrics) {
         const row = element("tr");
         row.append(element("td", name), element("td", format(before)), element("td", format(after)));
         table.append(row);
@@ -6760,13 +7013,18 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       tlLaneB.append(tlNameB, tlTrackB, tlTimeB);
       tlLanes.append(tlBand, tlLaneA, tlLaneB);
       const tlNudge = element("div", "", "wayfinder-tl-nudge");
-      const tlNudgeLabel = element("span", "Quick overlap nudge");
+      const tlNudgeLabel = element("span", "Quick nudge");
       const tlNudgeBtns = element("div", "", "wayfinder-tl-nudge-btns");
+      const shiftAMinus = element("button", "A \u22121"), shiftAPlus = element("button", "A +1");
+      const shiftBMinus = element("button", "B \u22121"), shiftBPlus = element("button", "B +1");
       const nudgeMinus = element("button", "\u2212 Shorten"), nudgePlus = element("button", "+ Extend");
-      nudgeMinus.type = nudgePlus.type = "button";
-      tlNudgeBtns.append(nudgeMinus, nudgePlus);
+      for (const b of [shiftAMinus, shiftAPlus, shiftBMinus, shiftBPlus, nudgeMinus, nudgePlus]) b.type = "button";
+      tlNudgeBtns.append(shiftAMinus, shiftAPlus, shiftBMinus, shiftBPlus, nudgeMinus, nudgePlus);
       tlNudge.append(tlNudgeLabel, tlNudgeBtns);
-      tlBox.append(tlHead, tlLanes, tlNudge);
+      const presetStrip = element("div", "", "wayfinder-presets");
+      const recBar = element("div", "", "wayfinder-rec-bar");
+      recBar.style.display = "none";
+      tlBox.append(tlHead, tlLanes, tlNudge, presetStrip, recBar);
       const abWrap = element("div", "", "wayfinder-ab");
       const abAuto = element("div", "", "wayfinder-ab-col"), abEdit = element("div", "", "wayfinder-ab-col");
       abWrap.append(abAuto, abEdit);
@@ -6880,18 +7138,75 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         nudgeMinus.textContent = o.isBeatmatched && o.durationBars > 0 ? "\u22121 bar" : "\u22120.5s";
         nudgePlus.textContent = o.isBeatmatched && o.durationBars > 0 ? "+1 bar" : "+0.5s";
       }
+      function stepMs() {
+        const base = bases[+style.value];
+        if (base?.overlap?.isBeatmatched && base.overlap.durationBars > 0) {
+          return base.overlap.durationMs / base.overlap.durationBars;
+        }
+        return 500;
+      }
       function nudgeOverlap(dir) {
         if (row.saved || saving) return;
-        const base = bases[+style.value];
-        const cur = row.transition?.overlap || base?.overlap;
+        const cur = row.transition?.overlap || bases[+style.value]?.overlap;
         if (!cur) return;
-        let deltaMs = 500;
-        if (base?.overlap?.isBeatmatched && base.overlap.durationBars > 0) {
-          deltaMs = base.overlap.durationMs / base.overlap.durationBars;
-        }
-        const nextDur = Math.max(1e3, Math.round(cur.durationMs + dir * deltaMs));
+        const nextDur = Math.max(1e3, Math.round(cur.durationMs + dir * stepMs()));
         duration.value = (nextDur / 1e3).toFixed(3);
         edit(false);
+      }
+      function shiftBoundary(side, dir) {
+        if (row.saved || saving) return;
+        const cur = row.transition?.overlap || bases[+style.value]?.overlap;
+        if (!cur) return;
+        const delta = dir * stepMs() * (side === "b" ? cur.speedB || 1 : 1);
+        if (side === "a") startA.value = (Math.max(0, Math.round(cur.startAMs + delta)) / 1e3).toFixed(3);
+        else startB.value = (Math.max(0, Math.round(cur.startBMs + delta)) / 1e3).toFixed(3);
+        edit(false);
+      }
+      function applyPresetTransition(t) {
+        if (!t || row.saved || saving) return;
+        let sIdx = bases.findIndex((c) => c.preset?.id === t.preset?.id && c.overlap.isBeatmatched === t.overlap.isBeatmatched);
+        if (sIdx < 0) sIdx = bases.findIndex((c) => c.preset?.id === t.preset?.id);
+        if (sIdx >= 0) style.value = String(sIdx);
+        startA.value = (t.overlap.startAMs / 1e3).toFixed(3);
+        startB.value = (t.overlap.startBMs / 1e3).toFixed(3);
+        duration.value = (t.overlap.durationMs / 1e3).toFixed(3);
+        row.transition = t;
+        row.selected = true;
+        status.textContent = t.overlap.isBeatmatched ? "Preset applied \xB7 check beat alignment by ear." : "Preset applied \xB7 free timing";
+        refresh();
+      }
+      function updatePresetsAndRec() {
+        const busyNow = pending || saving || !!row.saved;
+        const list = T.presetsFor?.(row, stats) || [];
+        presetStrip.replaceChildren();
+        presetStrip.style.display = list.length ? "" : "none";
+        for (const p of list) {
+          const btn = element("button", p.label);
+          btn.type = "button";
+          btn.disabled = busyNow;
+          btn.onclick = () => applyPresetTransition(p.transition);
+          presetStrip.append(btn);
+        }
+        const cur = row.transition || row.base;
+        const rec = cur?.overlap ? T.recommendStyle?.(row.a, row.b, cur.overlap, T.clashMs(cur.overlap, row.linesA, row.linesB), stats.styles) || row.recommendedStyle : null;
+        recBar.replaceChildren();
+        if (rec && cur && cur.preset?.id !== rec.id && !row.saved) {
+          recBar.style.display = "";
+          const txt = element("span", `Suggested: ${rec.name} \u2014 ${rec.reason}`);
+          const applyBtn = element("button", `Use ${rec.name}`);
+          applyBtn.type = "button";
+          applyBtn.disabled = busyNow;
+          applyBtn.onclick = () => {
+            const sIdx = bases.findIndex((c) => c.preset?.id === rec.id);
+            if (sIdx >= 0) {
+              style.value = String(sIdx);
+              edit(false);
+            }
+          };
+          recBar.append(txt, applyBtn);
+        } else {
+          recBar.style.display = "none";
+        }
       }
       function rebuildVisible() {
         const propList = rows.map((r, i) => i).filter((i) => isEdited(rows[i]) || rows[i].selected || rows[i].saved);
@@ -6978,8 +7293,9 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         preview.disabled = !row.transition || busy;
         original.disabled = busy;
         reset.disabled = !!row.saved || busy;
-        nudgeMinus.disabled = nudgePlus.disabled = !!row.saved || busy;
+        shiftAMinus.disabled = shiftAPlus.disabled = shiftBMinus.disabled = shiftBPlus.disabled = nudgeMinus.disabled = nudgePlus.disabled = !!row.saved || busy;
         startA.disabled = startB.disabled = duration.disabled = style.disabled = !!row.saved || saving;
+        updatePresetsAndRec();
         selectAllLabel.firstChild.textContent = `Select all proposed (${editable.length})`;
         selectAll.disabled = !editable.length || busy;
         selectAll.checked = editable.length > 0 && editable.every((r) => r.selected);
@@ -7010,7 +7326,14 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       function render(autoListen = false) {
         rebuildVisible();
         row = rows[curRowIdx];
-        title.textContent = `#${row.index + 1} \xB7 ${row.a.name} \u2192 ${row.b.name}`;
+        const tagOf = (tr) => {
+          const parts = [];
+          if (Number.isFinite(tr?.bpm) && tr.bpm > 0) parts.push(`${Math.round(tr.bpm)} BPM`);
+          const k = T.camStr?.(tr?.cam);
+          if (k) parts.push(k);
+          return parts.length ? ` (${parts.join(" \xB7 ")})` : "";
+        };
+        title.textContent = `#${row.index + 1} \xB7 ${row.a.name}${tagOf(row.a)} \u2192 ${row.b.name}${tagOf(row.b)}`;
         bases = [row.base, ...row.choices.filter((c) => T.recipe(c, row.a, row.b, c.overlap))];
         for (const { id, name } of stats.styles) {
           if (!bases.some((c) => c.preset.id === id))
@@ -7063,6 +7386,10 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       }
       startA.oninput = startB.oninput = duration.oninput = () => edit(false);
       style.onchange = () => edit(true);
+      shiftAMinus.onclick = () => shiftBoundary("a", -1);
+      shiftAPlus.onclick = () => shiftBoundary("a", 1);
+      shiftBMinus.onclick = () => shiftBoundary("b", -1);
+      shiftBPlus.onclick = () => shiftBoundary("b", 1);
       nudgeMinus.onclick = () => nudgeOverlap(-1);
       nudgePlus.onclick = () => nudgeOverlap(1);
       reset.onclick = () => {
@@ -7531,12 +7858,30 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       }
       try {
         if (isMix) {
-          const plan = [...contiguousMoves(original, desired)];
-          const total = plan.length;
-          for (let i = 0; i < total; i++) {
-            const { batch, position, next } = plan[i];
-            const pct = total ? Math.round(i / total * 100) : 100;
-            await runStep(batch, position, next, `Syncing block ${i + 1} / ${total}`, pct);
+          let replans = 0;
+          while (!same(expected, desired)) {
+            const plan = [...contiguousMoves(expected, desired)];
+            const total = plan.length;
+            let drifted = false;
+            for (let i = 0; i < total; i++) {
+              const { batch, position, next } = plan[i];
+              if (verified > 0) await new Promise((resolve) => setTimeout(resolve, 350));
+              const pct = total ? Math.round(i / total * 100) : 100;
+              try {
+                await runStep(batch, position, next, `Syncing block ${i + 1} / ${total}`, pct);
+              } catch (stepErr) {
+                if (!isCollaborative && replans < 3 && stepErr?.settledItems && sameEntrySet(original, stepErr.settledItems)) {
+                  replans++;
+                  const live = entries(stepErr.settledItems);
+                  expected = live;
+                  history.push(live);
+                  drifted = true;
+                  break;
+                }
+                throw stepErr;
+              }
+            }
+            if (!drifted) break;
           }
         } else {
           const plan = [...moves(original, desired)];
@@ -7584,7 +7929,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
           title: `Sync paused after ${verified} verified move${verified === 1 ? "" : "s"}`,
           detail: "Your completed progress is safe. Resume when Spotify finishes syncing or restore the original order.",
           actions: [
-            { label: "Resume reorder", primary: true, onClick: () => run(uri, () => recover(uri, false)) },
+            { label: "Resume reorder", primary: true, onClick: () => run(uri, () => recover(uri, false, { skipConfirm: true })) },
             { label: "Restore original", onClick: () => run(uri, () => recover(uri, true)) }
           ]
         });
@@ -7614,7 +7959,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     }
     const canResume = (uri) => interrupted.has(id(uri));
     const resumeInfo = (uri) => interrupted.get(id(uri)) || null;
-    async function recover(uri, rollback = false) {
+    async function recover(uri, rollback = false, { skipConfirm = false } = {}) {
       const key = id(uri), saved = interrupted.get(key);
       const snapshot = await read(uri);
       if (saved && !sameEntrySet(saved.original, snapshot.items)) {
@@ -7625,7 +7970,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       if (!matchesKnown)
         throw Error("Order differs from the last move. Wait for sync or start a new mix after reviewing Custom order.");
       const target = rollback ? saved.original : saved.desired;
-      if (!await WayfinderUI2.confirm(snapshot.name, rollback ? "Restore order before interruption" : "Resume interrupted reorder", target.length)) return;
+      if (!skipConfirm && !await WayfinderUI2.confirm(snapshot.name, rollback ? "Restore order before interruption" : "Resume interrupted reorder", target.length)) return;
       await applyConfirmed(uri, snapshot, target, rollback || saved.restoring, saved);
       interrupted.delete(key);
       persistInterrupted();
@@ -8236,15 +8581,12 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       const uri = activePlaylistUri();
       const bar = document.querySelector('[data-testid="action-bar-row"]');
       if (bar && uri) {
-        let btn = (
-          /** @type {HTMLButtonElement | null} */
-          bar.querySelector(".wayfinder-bar-btn")
-        );
+        let btn = bar.querySelector(".wayfinder-bar-btn");
         if (!btn) {
-          btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "wayfinder-bar-btn";
-          btn.setAttribute("aria-label", "Open Wayfinder Hub");
+          const created = document.createElement("button");
+          created.type = "button";
+          created.className = "wayfinder-bar-btn";
+          created.setAttribute("aria-label", "Open Wayfinder Hub");
           const mark = document.createElement("i");
           mark.className = "wayfinder-mark";
           mark.style.cssText = "width:26px;height:16px";
@@ -8253,16 +8595,14 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
           const dot2 = document.createElement("span");
           dot2.className = "wayfinder-bar-dot";
           dot2.style.display = "none";
-          btn.append(mark, lbl, dot2);
-          btn.onclick = () => openHub();
-          bar.append(btn);
+          created.append(mark, lbl, dot2);
+          created.onclick = () => openHub();
+          bar.append(created);
+          btn = created;
         }
-        const dot = (
-          /** @type {HTMLElement | null} */
-          btn.querySelector(".wayfinder-bar-dot")
-        );
+        const dot = btn.querySelector(".wayfinder-bar-dot");
         const wantDisplay = playlists.canResume(uri) ? "" : "none";
-        if (dot && dot.style.display !== wantDisplay) dot.style.display = wantDisplay;
+        if (dot instanceof HTMLElement && dot.style.display !== wantDisplay) dot.style.display = wantDisplay;
       }
     }
     if (typeof MutationObserver === "function" && typeof document.querySelector === "function") {
@@ -8584,20 +8924,31 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         ...report,
         manualCues: (cues || []).filter((c) => c.manual).length
       });
-      const summaryText = `${tracks.length} tracks \xB7 ${report.fluidityScore == null ? "limited data" : "fluidity " + report.fluidityScore + "/100"}`;
-      say(`${existing ? "Playlist order verified" : "Mixed copy created"} \xB7 ${summaryText}`);
+      let tunedCount = 0;
+      let tuneSkipped = false;
+      if (existing && meta.customMix && hasMixingApi()) {
+        try {
+          tunedCount = await tuneTransitions(uri, { autoApply: true, audioTracks: tracks }) || 0;
+        } catch (tuneErr) {
+          tuneSkipped = true;
+          log("auto-tune skipped", tuneErr?.message || tuneErr);
+        }
+      }
+      const tuneSuffix = tunedCount > 0 ? ` \xB7 ${tunedCount} transition${tunedCount === 1 ? "" : "s"} tuned` : "";
+      const summaryText = `${tracks.length} tracks \xB7 ${report.fluidityScore == null ? "limited data" : "fluidity " + report.fluidityScore + "/100"}${tuneSuffix}`;
+      say(`${existing ? tunedCount > 0 ? "Mix complete" : "Playlist order verified" : "Mixed copy created"} \xB7 ${summaryText}`);
       const targetUri = existing ? uri : newUri;
       const bannerActions = [];
       if (existing) {
         bannerActions.push({ label: "Undo", onClick: () => playlists.run(uri, () => playlists.restore(uri)) });
       }
       if (existing && meta.customMix) {
-        bannerActions.push({ label: "Tune transitions", primary: true, onClick: () => playlists.run(uri, () => tuneTransitions(uri)) });
+        bannerActions.push({ label: tunedCount > 0 ? "Review transitions" : "Tune transitions", primary: !tunedCount || tuneSkipped, onClick: () => playlists.run(uri, () => tuneTransitions(uri)) });
       }
       if (targetUri && bannerActions.length) {
         WayfinderUI2.banner?.(targetUri, {
           tone: "ok",
-          title: existing ? "Playlist order verified" : "Mixed copy created",
+          title: existing ? tunedCount > 0 ? "Mix complete" : "Playlist order verified" : "Mixed copy created",
           detail: `${meta.name} \xB7 ${summaryText}`,
           actions: bannerActions
         });
@@ -8875,24 +9226,41 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         say(e?.message || "crawler failed", true);
       }
     }
-    async function tuneTransitions(uri) {
+    function hasMixingApi() {
       const api = Platform.PlaylistMixingAPI;
-      const T = WayfinderTransitions3;
-      if (![
+      return [
         "getComposedTransitionForTrackPair",
         "getCustomTransitionForTrackPair",
         "invalidateTransitionCache",
         "setTransitionForTrack",
         "playTransitionPreview",
         "stopTransitionPreview"
-      ].every((k) => typeof api?.[k] === "function"))
+      ].every((k) => typeof api?.[k] === "function");
+    }
+    async function tuneTransitions(uri, { autoApply = false, audioTracks = null } = {}) {
+      const api = Platform.PlaylistMixingAPI;
+      const T = WayfinderTransitions3;
+      if (!hasMixingApi())
         throw Error("This Spotify client does not expose the Mix editor.");
       const read = async () => {
         const snapshot = await playlists.read(uri);
         if (!snapshot.customMix) throw Error("Enable Mix on a playlist you own with editable transitions.");
         return snapshot.items;
       };
+      if (autoApply) await new Promise((resolve) => setTimeout(resolve, 800));
       const items = await read();
+      const audioByUri = /* @__PURE__ */ new Map();
+      try {
+        const described = Array.isArray(audioTracks) && audioTracks.length ? audioTracks : await describe(items.filter(supported));
+        for (const t of described || []) {
+          if (t?.uri) audioByUri.set(t.uri, t);
+        }
+      } catch {
+      }
+      const withAudio = (item) => {
+        const m = audioByUri.get(item?.uri);
+        return m ? { ...item, bpm: m.bpm, cam: m.cam, energy: m.energy, timeSignature: m.timeSignature, instrumentalness: m.instrumentalness, speechiness: m.speechiness } : item;
+      };
       const stats = { custom: 0, missing: 0, unavailable: 0, styles: [] };
       const limited = (e) => Number(e?.status ?? e?.code) === 429;
       const styles = {
@@ -8935,13 +9303,20 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         return timing;
       }
       const rows = [];
-      const scan = WayfinderUI2.scanStatus();
+      let autoCancelled = false;
+      const scan = autoApply ? {
+        cancelled: () => autoCancelled,
+        update: (done, total) => WayfinderUI2.progress(uri, "Tuning DJ transitions", `Scanning ${done} / ${total}`, total ? Math.round(done / total * 100) : null, { onCancel: () => {
+          autoCancelled = true;
+        } }),
+        close: () => WayfinderUI2.clear(uri)
+      } : WayfinderUI2.scanStatus();
       try {
         api.invalidateTransitionCache(uri);
         for (let i = 0; i < items.length - 1; i++) {
-          if (scan.cancelled()) return;
+          if (scan.cancelled()) return 0;
           scan.update(i + 1, items.length - 1, rows.length);
-          const a = items[i], b = items[i + 1];
+          const a = withAudio(items[i]), b = withAudio(items[i + 1]);
           if (!supported(a) || !supported(b) || !a.duration?.milliseconds || !b.duration?.milliseconds) {
             stats.unavailable++;
             continue;
@@ -8970,7 +9345,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
           const A = await vocals(a), B = await vocals(b);
           if (!A || !B) stats.missing++;
           const choices = [];
-          if (T.clashMs(current.overlap, A, B) >= 350 && api.getAutoTransitionCandidatesForTrackPair) {
+          if (T.needsAttention(a, b, current.overlap, A, B) && api.getAutoTransitionCandidatesForTrackPair) {
             let pair;
             try {
               pair = await api.getAutoTransitionCandidatesForTrackPair(a.uri, b.uri, ctx);
@@ -8980,8 +9355,10 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
             if (pair?.autoTransition) choices.push(pair.autoTransition);
             if (pair?.beatmatchedCandidate && pair.beatmatchOverrideAllowed !== false) choices.push(pair.beatmatchedCandidate);
           }
-          const candidate = T.plan(a, b, current, choices, A, B);
+          const candidate = T.plan(a, b, current, choices, A, B, { styles: stats.styles });
           const proposed = stats.max > 0 && candidate?.transition.overlap.durationMs > stats.max ? null : candidate;
+          const activeTransition = proposed?.transition || base;
+          const recommendedStyle = proposed?.recommendedStyle || T.recommendStyle?.(a, b, activeTransition.overlap, T.clashMs(activeTransition.overlap, A, B), stats.styles) || null;
           if (scan.cancelled()) return;
           rows.push({
             a,
@@ -8994,6 +9371,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
             linesA: A,
             linesB: B,
             ...proposed,
+            recommendedStyle,
             suggested: proposed?.transition,
             selected: !!proposed
           });
@@ -9001,13 +9379,30 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       } finally {
         scan.close();
       }
-      if (!rows.length) throw Error("No editable Auto transitions found. Existing custom transitions were preserved.");
+      if (!rows.length) {
+        if (autoApply) return 0;
+        throw Error("No editable Auto transitions found. Existing custom transitions were preserved.");
+      }
       let savedTotal = 0;
       const onSave = async (batch, onProgress) => {
         const count = await T.save(api, uri, batch, read, onProgress);
         savedTotal += count;
         return count;
       };
+      if (autoApply) {
+        const proposedRows = rows.filter((r) => r.suggested).map((r) => ({ ...r, transition: r.suggested }));
+        const safeBatch = [];
+        for (const row of proposedRows) {
+          if (!T.collision([...safeBatch, row])) safeBatch.push(row);
+        }
+        if (!safeBatch.length) return 0;
+        try {
+          await onSave(safeBatch, (n, total) => WayfinderUI2.progress(uri, "Applying DJ transitions", `${n} / ${total}`, total ? Math.round(n / total * 100) : null));
+        } finally {
+          WayfinderUI2.clear(uri);
+        }
+        return savedTotal;
+      }
       const selected = await WayfinderUI2.tune(rows, stats, api, uri, onSave);
       if (selected?.length) {
         await onSave(selected, (n, total) => WayfinderUI2.progress(uri, "Saving transitions", n + " / " + total, total ? n / total * 100 : null));
@@ -9128,7 +9523,9 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     function addCell(row, isHeader) {
       const end = row.querySelector(":scope > .main-trackList-rowSectionEnd");
       if (!end) return null;
-      let cell = row.querySelector(":scope > .wayfinder-year");
+      const existing = row.querySelectorAll(":scope > .wayfinder-year");
+      for (let i = 1; i < existing.length; i++) existing[i].remove();
+      let cell = existing[0] || null;
       if (cell && cell.nextElementSibling !== end) row.insertBefore(cell, end);
       if (!cell) {
         cell = document.createElement("div");
@@ -9156,6 +9553,11 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       const header = grid.querySelector(".main-trackList-trackListHeaderRow");
       if (!header) return;
       const id = grid.dataset.wayfinderGrid || (grid.dataset.wayfinderGrid = String(++gridSeq));
+      if (nativeCells(header).some((c) => /^year$/i.test(c.textContent?.trim() || ""))) {
+        grid.querySelectorAll(".wayfinder-year").forEach((c) => c.remove());
+        if (rules.delete(id)) writeRules();
+        return;
+      }
       const count = nativeCells(header).length;
       if (force || grid.dataset.wayfinderYearKey !== String(count) || !rules.has(id)) {
         const t = templateFor(header);
@@ -9277,14 +9679,11 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     observer = new MutationObserver((muts) => {
       if (busy || !playlistUri()) return;
       for (const m of muts) {
-        const t = (
-          /** @type {any} */
-          m.target
-        );
-        if (t.nodeType !== 1 || isYearNode(t)) continue;
+        const t = m.target;
+        if (!(t instanceof Element) || isYearNode(t)) continue;
         const touched = [...m.addedNodes, ...m.removedNodes];
         if (touched.length && touched.every(isYearNode)) continue;
-        if (t.closest?.('[role="grid"]') || [...m.addedNodes].some((n) => n.nodeType === 1 && (n.matches?.('[role="grid"], .main-trackList-trackListRow, .main-trackList-trackListHeaderRow') || n.querySelector?.(".main-trackList-trackListHeaderRow")))) {
+        if (t.closest('[role="grid"]') || [...m.addedNodes].some((n) => n instanceof Element && (n.matches('[role="grid"], .main-trackList-trackListRow, .main-trackList-trackListHeaderRow') || n.querySelector(".main-trackList-trackListHeaderRow")))) {
           scheduleRefresh(false, 100);
           return;
         }
