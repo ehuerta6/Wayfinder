@@ -231,7 +231,7 @@ export function createPlaylistManager(WayfinderUI) {
   }
   async function verifyMove(uri, history, next, shared) {
     let lastItems = null;
-    for (const delay of [shared ? 200 : 0, 200, 400, 800, 1600, 2400, 3200]) {
+    for (const delay of [shared ? 120 : 0, 100, 250, 500, 1e3, 1800, 2800]) {
       if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
       const { items } = await read(uri);
       if (same(items, next)) return items;
@@ -288,7 +288,7 @@ export function createPlaylistManager(WayfinderUI) {
           let drifted = false;
           for (let i = 0; i < total; i++) {
             const { batch, position, next } = plan[i];
-            if (verified > 0) await new Promise((resolve) => setTimeout(resolve, 350));
+            if (verified > 0) await new Promise((resolve) => setTimeout(resolve, 180));
             const pct = total ? Math.round(i / total * 100) : 100;
             try {
               await runStep(batch, position, next, `Syncing block ${i + 1} / ${total}`, pct);

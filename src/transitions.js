@@ -377,13 +377,49 @@ const WayfinderTransitions = (() => {
     const byIndex = new Map(rows.map((r) => [r.index, r]));
     return rows.find((r) => intersects(r.transition?.overlap, byIndex.get(r.index + 1)?.transition?.overlap));
   }
-  async function save(api, uri, rows, read, progress) {
+  async function save(api, uri, rows, read, progress, opts = {}) {
     if (collision(rows)) throw Error("Adjacent transitions overlap. Shorten them before saving.");
+    if (opts.fast && rows.length > 1) {
+      const live = await read();
+      const matches = (track, i, items = live) => items[i]?.uid === track.uid && items[i]?.uri === track.uri;
+      const validRows = rows.filter(({ a, b, index, transition }) => matches(a, index) && matches(b, index + 1) && fits(transition.overlap, a, b) && transition.overlap.trackARowId === a.uid && transition.overlap.trackBRowId === b.uid);
+      if (!validRows.length) return 0;
+      let done = 0;
+      let firstErr = null;
+      const inFlight = new Set();
+      const queue = validRows.slice();
+      const worker = async () => {
+        while (!firstErr && !opts.signal?.aborted) {
+          const pickIdx = queue.findIndex((r) => !inFlight.has(r.index - 1) && !inFlight.has(r.index) && !inFlight.has(r.index + 1));
+          if (pickIdx < 0) {
+            if (!queue.length) return;
+            await wait(20);
+            continue;
+          }
+          const [row] = queue.splice(pickIdx, 1);
+          inFlight.add(row.index);
+          try {
+            await api.setTransitionForTrack(uri, row.a.uid, row.transition, { previousTransition: { type: "auto", transition: row.current } });
+            done++;
+            progress?.(done, validRows.length);
+          } catch (e) {
+            if (!firstErr) firstErr = e;
+          } finally {
+            inFlight.delete(row.index);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(6, validRows.length) }, () => worker()));
+      api.invalidateTransitionCache(uri);
+      if (firstErr) throw Error(`Stopped after ${done} saved. ${firstErr.message}. Check Spotify Mix before retrying.`);
+      return done;
+    }
     let verified = 0;
+    let live = null;
     for (const row of rows) {
       const { a, b, index, transition } = row;
       try {
-        const live = await read();
+        if (!live) live = await read();
         const matches = (track, i, items = live) => items[i]?.uid === track.uid && items[i]?.uri === track.uri;
         if (!matches(a, index) || !matches(b, index + 1) || !fits(transition.overlap, a, b) || transition.overlap.trackARowId !== a.uid || transition.overlap.trackBRowId !== b.uid)
           throw Error("Track pair changed");
@@ -399,11 +435,12 @@ const WayfinderTransitions = (() => {
           if (!t?.overlap) throw Error("Could not check adjacent transition");
           return t.overlap;
         }
-        if (intersects(await neighbor(index - 1), transition.overlap) || intersects(transition.overlap, await neighbor(index + 1)))
+        const [prevOverlap, nextOverlap] = await Promise.all([neighbor(index - 1), neighbor(index + 1)]);
+        if (intersects(prevOverlap, transition.overlap) || intersects(transition.overlap, nextOverlap))
           throw Error("Edit overlaps an adjacent transition");
         await api.setTransitionForTrack(uri, a.uid, transition, { previousTransition: { type: "auto", transition: row.current } });
         let saved;
-        for (const delay of [0, 250, 600, 1200, 2e3]) {
+        for (const delay of [0, 100, 250, 600, 1200]) {
           if (delay) await wait(delay);
           saved = await custom();
           if (saved) break;
@@ -411,6 +448,7 @@ const WayfinderTransitions = (() => {
         if (!sameRecipe(saved, transition)) throw Error("Spotify did not confirm the transition");
         const after = await read();
         if (!matches(a, index, after) || !matches(b, index + 1, after)) throw Error("Order changed while saving");
+        live = after;
         verified++;
         progress?.(verified, rows.length);
       } catch (e) {
