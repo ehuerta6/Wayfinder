@@ -9,7 +9,6 @@ Use the project copies in [.agents/skills](.agents/skills). Open only the releva
 - Use [github-flow](.agents/skills/github-flow/SKILL.md) and the [GitHub rules](.agents/rules/github.md) for branches, commits and PRs. Use [review-pr](.agents/skills/review-pr/SKILL.md) to check the exact PR head against its requirements.
 - Start a scoped issue with [implement-issue](.agents/skills/implement-issue/SKILL.md). For bugs, use [debug-with-evidence](.agents/skills/debug-with-evidence/SKILL.md) to reproduce the failure and add a regression test.
 - Use [verify-change](.agents/skills/verify-change/SKILL.md) to choose checks and [verify-wayfinder](.agents/skills/verify-wayfinder/SKILL.md) to exercise the affected journeys. For ranking, sequencing or audio scoring add [wayfinder-quality](.agents/skills/wayfinder-quality/SKILL.md).
-- When passing unfinished work to another agent or session, use [handoff](.agents/skills/handoff/SKILL.md) to record the revision, evidence and open questions.
 - For requested independent review of playlist mutations use the read-only `playlist-integrity` agent in .codex/agents/playlist-integrity.toml. Otherwise apply its checklist directly.
 
 ## Change boundaries
