@@ -1,7 +1,11 @@
-// Shared by Wayfinder, Undo and the Year column. Keep only the latest undo in memory.
+// Shared by Wayfinder, Undo and the Year column. Recovery persists across reloads (24h TTL); undo persists for the session.
 const WayfinderPlaylist = (() => {
   const audioOptions = { trackExtensions: [28, 218, 219, 222] }; // CUEPOINTS, VOCAL_ACTIVITY, MIXABILITY, AUDIO_ATTRIBUTES_V2
   const fallbackAudioOptions = { trackExtensions: [222] }; // AUDIO_ATTRIBUTES_V2
+  const RECOVERY_KEY = "wayfinder-recovery-v1";
+  const UNDO_KEY = "wayfinder-undo-v1";
+  const RECOVERY_TTL_MS = 24 * 60 * 60 * 1000;
+  const MAX_INTERRUPTED = 5;
   const busy = new Set();
   const id = (uri) => uri.split(":").pop(); // legacy user playlist and playlist URIs
   let undo;
@@ -68,6 +72,104 @@ const WayfinderPlaylist = (() => {
     const byUid = new Map(a.map((e) => [e.uid, e.uri]));
     return b.every((e) => byUid.get(e.uid) === e.uri && byUid.delete(e.uid));
   };
+
+  function validOrder(list) {
+    if (!Array.isArray(list) || !list.length) return false;
+    const seen = new Set();
+    for (const e of list) {
+      if (!e || typeof e.uid !== "string" || !e.uid.trim() || typeof e.uri !== "string" || !e.uri.trim() || seen.has(e.uid)) return false;
+      seen.add(e.uid);
+    }
+    return true;
+  }
+
+  function sanitizeOrder(list) {
+    return list.map(({ uid, uri }) => ({ uid, uri }));
+  }
+
+  function persistInterrupted() {
+    try {
+      if (typeof localStorage === "undefined") return;
+      if (!interrupted.size) { localStorage.removeItem(RECOVERY_KEY); return; }
+      const payload = {};
+      for (const [key, rec] of interrupted.entries()) {
+        payload[key] = {
+          original: sanitizeOrder(rec.original),
+          desired: sanitizeOrder(rec.desired),
+          restoring: !!rec.restoring,
+          known: (rec.known || []).map(sanitizeOrder),
+          verified: Number.isInteger(rec.verified) ? rec.verified : 0,
+          name: typeof rec.name === "string" ? rec.name : "",
+          savedAt: Number.isFinite(rec.savedAt) ? rec.savedAt : Date.now(),
+        };
+      }
+      localStorage.setItem(RECOVERY_KEY, JSON.stringify(payload));
+    } catch { /* ignore storage quota or private mode errors */ }
+  }
+
+  function hydrateInterrupted() {
+    try {
+      if (typeof localStorage === "undefined") return;
+      const raw = localStorage.getItem(RECOVERY_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) { localStorage.removeItem(RECOVERY_KEY); return; }
+      const now = Date.now();
+      let dirty = false;
+      for (const [key, rec] of Object.entries(parsed)) {
+        if (!key || !rec || typeof rec !== "object" || !Number.isFinite(rec.savedAt) || now - rec.savedAt > RECOVERY_TTL_MS ||
+            !validOrder(rec.original) || !validOrder(rec.desired) || !sameEntrySet(rec.original, rec.desired) ||
+            !Array.isArray(rec.known) || !rec.known.length || !rec.known.every((k) => validOrder(k) && sameEntrySet(rec.original, k))) {
+          dirty = true;
+          continue;
+        }
+        interrupted.set(key, {
+          original: sanitizeOrder(rec.original),
+          desired: sanitizeOrder(rec.desired),
+          restoring: !!rec.restoring,
+          known: rec.known.map(sanitizeOrder),
+          verified: Number.isInteger(rec.verified) && rec.verified >= 0 ? rec.verified : 0,
+          name: typeof rec.name === "string" ? rec.name : "",
+          savedAt: rec.savedAt,
+        });
+        if (interrupted.size > MAX_INTERRUPTED) {
+          interrupted.delete(interrupted.keys().next().value);
+          dirty = true;
+        }
+      }
+      if (dirty) persistInterrupted();
+    } catch { /* ignore malformed storage */ }
+  }
+
+  function persistUndo() {
+    try {
+      if (typeof sessionStorage === "undefined") return;
+      if (!undo) { sessionStorage.removeItem(UNDO_KEY); return; }
+      sessionStorage.setItem(UNDO_KEY, JSON.stringify({
+        uri: undo.uri,
+        original: sanitizeOrder(undo.original),
+        desired: sanitizeOrder(undo.desired),
+      }));
+    } catch { /* ignore storage quota or private mode errors */ }
+  }
+
+  function hydrateUndo() {
+    try {
+      if (typeof sessionStorage === "undefined") return;
+      const raw = sessionStorage.getItem(UNDO_KEY);
+      if (!raw) return;
+      const rec = JSON.parse(raw);
+      if (!rec || typeof rec !== "object" || typeof rec.uri !== "string" || !rec.uri.trim() ||
+          !validOrder(rec.original) || !validOrder(rec.desired) || !sameEntrySet(rec.original, rec.desired)) {
+        sessionStorage.removeItem(UNDO_KEY);
+        return;
+      }
+      undo = { uri: rec.uri, original: sanitizeOrder(rec.original), desired: sanitizeOrder(rec.desired) };
+    } catch { /* ignore malformed storage */ }
+  }
+
+  hydrateInterrupted();
+  hydrateUndo();
 
   // Some clients may keep selected rows in playlist order. Split the target
   // into runs already in that order, then stably sort by run number, one bit
@@ -251,8 +353,9 @@ const WayfinderPlaylist = (() => {
       }
     } catch (e) {
       const known = [...history, pending].filter(Boolean);
-      interrupted.set(key, { original: prior?.original ?? original, desired, restoring, known, verified, name: snapshot.name });
-      if (interrupted.size > 5) interrupted.delete(interrupted.keys().next().value);
+      interrupted.set(key, { original: prior?.original ?? original, desired, restoring, known, verified, name: snapshot.name, savedAt: Date.now() });
+      if (interrupted.size > MAX_INTERRUPTED) interrupted.delete(interrupted.keys().next().value);
+      persistInterrupted();
       WayfinderUI.banner?.(uri, {
         tone: "warn",
         title: `Sync paused after ${verified} verified move${verified === 1 ? "" : "s"}`,
@@ -268,14 +371,14 @@ const WayfinderPlaylist = (() => {
     }
     WayfinderUI.clearBanner?.(uri);
     if (restoring) {
-      if (undo && id(undo.uri) === id(uri)) undo = undefined;
-    } else undo = { uri, original: prior?.original ?? original, desired };
+      if (undo && id(undo.uri) === id(uri)) { undo = undefined; persistUndo(); }
+    } else { undo = { uri, original: prior?.original ?? original, desired }; persistUndo(); }
     return true;
   }
 
   function forgetOrder(uri) {
-    interrupted.delete(id(uri));
-    if (undo && id(undo.uri) === id(uri)) undo = undefined;
+    if (interrupted.delete(id(uri))) persistInterrupted();
+    if (undo && id(undo.uri) === id(uri)) { undo = undefined; persistUndo(); }
     WayfinderUI.clearBanner?.(uri);
   }
 
@@ -284,7 +387,10 @@ const WayfinderPlaylist = (() => {
   async function recover(uri, rollback = false) {
     const key = id(uri), saved = interrupted.get(key);
     const snapshot = await read(uri);
-    if (saved && !sameEntrySet(saved.original, snapshot.items)) interrupted.delete(key);
+    if (saved && !sameEntrySet(saved.original, snapshot.items)) {
+      interrupted.delete(key);
+      persistInterrupted();
+    }
     const matchesKnown = !!saved && (
       saved.known.some(order => same(order, snapshot.items)) ||
       (!snapshot.isCollaborative && sameEntrySet(saved.original, snapshot.items))
@@ -295,8 +401,9 @@ const WayfinderPlaylist = (() => {
     if (!await WayfinderUI.confirm(snapshot.name, rollback ? "Restore order before interruption" : "Resume interrupted reorder", target.length)) return;
     await applyConfirmed(uri, snapshot, target, rollback || saved.restoring, saved);
     interrupted.delete(key);
-    if (!rollback && !saved.restoring) undo = { uri, original: saved.original, desired: target };
-    if (saved.restoring && !rollback && undo && id(undo.uri) === key) undo = undefined;
+    persistInterrupted();
+    if (!rollback && !saved.restoring) { undo = { uri, original: saved.original, desired: target }; persistUndo(); }
+    if (saved.restoring && !rollback && undo && id(undo.uri) === key) { undo = undefined; persistUndo(); }
     Spicetify.showNotification("Wayfinder: order verified");
   }
 

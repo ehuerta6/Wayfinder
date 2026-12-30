@@ -177,3 +177,61 @@ test("audio enrichment delegates to audioFeatures without throwing", async () =>
   expect(enriched.one.energy).toBe(0.7);
   expect(enriched.one.bpm).toBe(124);
 });
+
+test("audio enrichment forwards AbortSignal and rethrows AbortError", async () => {
+  const ac = new AbortController();
+  let seenSignal = null;
+  const adapter = Adapter.create({
+    Core, Crawler: { ...Crawler, createQueue: () => ({ run: fn => fn() }) },
+    Spicetify: {},
+    audioFeatures: async (_ids, _prog, signal) => {
+      seenSignal = signal;
+      const err = new Error("Cancelled");
+      err.name = "AbortError";
+      throw err;
+    },
+  });
+  ac.abort();
+  await expect(adapter.enrichAudioFeatures(["one"], ac.signal)).rejects.toThrow("Cancelled");
+  expect(seenSignal).toBe(ac.signal);
+});
+
+test("credits cache reads from creditsCache first and migrates legacy localStorage entries", async () => {
+  const store = new Map();
+  const legacy = new Map();
+  const prevLS = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (legacy.has(k) ? legacy.get(k) : null),
+    setItem: (k, v) => { legacy.set(k, String(v)); },
+    removeItem: (k) => { legacy.delete(k); },
+    get length() { return legacy.size; },
+    key: (i) => [...legacy.keys()][i] ?? null,
+  };
+  try {
+    legacy.set("wayfinder-credits-v3:legacy1", JSON.stringify({
+      ts: Date.now(),
+      data: [{ name: "Metro Boomin", role: "Producer", uri: null }],
+    }));
+    legacy.set("wayfinder-credits-v3:expired1", JSON.stringify({
+      ts: Date.now() - 40 * 24 * 60 * 60 * 1000,
+      data: [{ name: "Old", role: "Producer", uri: null }],
+    }));
+    const creditsCache = {
+      async get(id) { return store.has(id) ? store.get(id) : null; },
+      async put(id, credits) { store.set(id, credits); },
+    };
+    const adapter = Adapter.create({
+      Core, Crawler: { ...Crawler, createQueue: () => ({ run: fn => fn() }) },
+      Spicetify: {},
+      creditsCache,
+    });
+    // First read sweeps expired legacy keys and lazily migrates valid legacy keys into creditsCache
+    const migrated = await adapter.getTrackCredits("legacy1");
+    expect(legacy.has("wayfinder-credits-v3:expired1")).toBe(false);
+    expect(migrated).toEqual([{ name: "Metro Boomin", role: "Producer", uri: null }]);
+    expect(store.get("legacy1")).toEqual([{ name: "Metro Boomin", role: "Producer", uri: null }]);
+    expect(legacy.has("wayfinder-credits-v3:legacy1")).toBe(false);
+  } finally {
+    globalThis.localStorage = prevLS;
+  }
+});

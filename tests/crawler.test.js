@@ -295,3 +295,22 @@ test("429 degrades to null without blocking new sessions or throwing cooldown er
   expect((await make().getTrack(ref(2).uri))?.uri).toBe(ref(2).uri);
   expect([requests,fallback]).toEqual([3,1]);
 });
+
+test("crawl stops immediately with AbortError when signal aborts", async () => {
+  const ac = new AbortController();
+  let artistCalls = 0;
+  const adapter = {
+    async getArtistGraph() {
+      artistCalls++;
+      ac.abort();
+      return { name: "A", genres: ["house"], topTracks: [], relatedArtists: [], albums: [] };
+    },
+    async getAlbumTracks() {
+      throw new Error("should not scan albums after abort");
+    },
+  };
+  await expect(
+    Crawler.crawl([{ type: "track", track: ref(1) }], adapter, { rounds: 2, targetSize: 10, signal: ac.signal })
+  ).rejects.toThrow("Search cancelled");
+  expect(artistCalls).toBe(1);
+});

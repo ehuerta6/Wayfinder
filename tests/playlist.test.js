@@ -26,15 +26,15 @@ const entry = (i) => ({
   addedBy: { uri: "spotify:user:" + i },
 });
 
-function createClient(n = 4, fetchImpl) {
+function createClient(n = 4, fetchImpl, env = {}) {
   const c = {
     items: Array.from({ length: n }, (_, i) => entry(i)),
     meta: { uri, name: "<Shared>", isLoaded: true, canEditItems: true, isOwnedBySelf: false, isCollaborative: false },
-    moves: [], adds: [], notices: [], created: [], reads: 0, prompts: 0, fetches: 0,
+    moves: [], adds: [], notices: [], created: [], reads: 0, metaReads: 0, prompts: 0, fetches: 0,
   };
   const contents = () => ({ items: structuredClone(c.items), totalLength: c.total ?? c.items.length, offset: 0 });
   const api = {
-    getMetadata: () => c.meta,
+    getMetadata: () => { c.metaReads++; return c.meta; },
     getContents: contents,
     getPlaylist(dest, _, options) {
       if (dest === copy) {
@@ -99,17 +99,18 @@ function createClient(n = 4, fetchImpl) {
       footer.children[c.cancel ? 0 : 1].onclick();
     },
   });
-  const document = { head: { append() {} }, body: { append() {} }, createElement: makeEl };
-  const window = { Spicetify };
+  const document = { head: { append() {} }, body: { append() {} }, createElement: makeEl, ...(env.document || {}) };
+  const window = { Spicetify, ...(env.window || {}) };
   const fetcher = async (url, opts) => {
     c.fetches++;
     if (fetchImpl) return fetchImpl(url, opts, c);
     return { ok: true, status: 200, json: async () => ({}) };
   };
-  const load = new Function("window", "Spicetify", "WayfinderCore", "WayfinderCrawler", "document", "fetch", "setTimeout", "console",
+  const load = new Function("window", "Spicetify", "WayfinderCore", "WayfinderCrawler", "document", "fetch", "setTimeout", "console", "localStorage", "sessionStorage", "MutationObserver",
     source + "\n" + year + "\nwindow.ui = WayfinderUI; return WayfinderPlaylist;");
   c.core = { ...core, order: (tracks) => tracks.map((_, i) => i).reverse() };
-  c.playlists = load(window, Spicetify, c.core, { ...crawler }, document, fetcher, (fn) => fn(), { log() {}, error() {} });
+  c.window = window;
+  c.playlists = load(window, Spicetify, c.core, { ...crawler }, document, fetcher, env.setTimeout || ((fn) => fn()), { log() {}, error() {} }, env.localStorage, env.sessionStorage, env.MutationObserver);
   c.crawl = (n = 5, mode) => {
     window.ui.crawlerModal = async () => ({seeds:[{type:"playlist",uri}], name:"New", autoMix:true, targetSize:5, mode});
     window.Wayfinder.crawler.crawl = async (_, adapter, opts) => ({
@@ -711,4 +712,106 @@ test("short Tight results can retry Balanced explicitly, with no writes before f
   expect(modes).toEqual(["tight", "balanced"]);
   expect(c.prompts).toBe(2);
   expect(c.created).toEqual([]);
+});
+
+function makeStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { map.set(k, String(v)); },
+    removeItem: (k) => { map.delete(k); },
+    get length() { return map.size; },
+    key: (i) => [...map.keys()][i] ?? null,
+  };
+}
+
+test("interrupted recovery persists across reloads in localStorage and still verifies live UIDs", async () => {
+  const localStorage = makeStorage();
+  const sessionStorage = makeStorage();
+  const c1 = createClient(4, null, { localStorage, sessionStorage });
+  c1.ignore = true;
+  await c1.click(0);
+  expect(c1.playlists.canResume(uri)).toBe(true);
+  expect(localStorage.getItem("wayfinder-recovery-v1")).not.toBeNull();
+
+  const c2 = createClient(4, null, { localStorage, sessionStorage });
+  c2.items = structuredClone(c1.items);
+  expect(c2.playlists.canResume(uri)).toBe(true);
+  await c2.playlists.recover(uri, false);
+  expect(c2.playlists.canResume(uri)).toBe(false);
+  expect(localStorage.getItem("wayfinder-recovery-v1")).toBeNull();
+  expect(c2.items.map(i => i.uid)).toEqual(["3", "2", "1", "0"]);
+});
+
+test("undo persists across reloads in sessionStorage and still rejects changed playlists", async () => {
+  const localStorage = makeStorage();
+  const sessionStorage = makeStorage();
+  const c1 = createClient(4, null, { localStorage, sessionStorage });
+  await c1.click(0);
+  expect(c1.playlists.canUndo(uri)).toBe(true);
+  expect(sessionStorage.getItem("wayfinder-undo-v1")).not.toBeNull();
+
+  const c2 = createClient(4, null, { localStorage, sessionStorage });
+  c2.items = structuredClone(c1.items);
+  expect(c2.playlists.canUndo(uri)).toBe(true);
+  await c2.playlists.restore(uri);
+  expect(c2.items.map(i => i.uid)).toEqual(["0", "1", "2", "3"]);
+  expect(c2.playlists.canUndo(uri)).toBe(false);
+});
+
+test("syncBarAndHub skips playlist reads when Hub is closed and openHub uses lightweight getMetadata", async () => {
+  let triggerMutation;
+  class FakeObserver {
+    constructor(cb) { triggerMutation = cb; }
+    observe() {}
+  }
+  const c = createClient(4, null, {
+    MutationObserver: FakeObserver,
+    window: { location: { pathname: "/playlist/original" } },
+    document: { querySelector: () => null },
+  });
+  triggerMutation();
+  triggerMutation();
+  expect(c.reads).toBe(0);
+  expect(c.metaReads).toBe(0);
+
+  await c.window.Wayfinder.openHub();
+  expect(c.reads).toBe(0);
+  expect(c.metaReads).toBe(1);
+});
+
+test("cancelling audio analysis via progress Cancel button aborts cleanly with zero writes", async () => {
+  let cancelFn = null;
+  const c = createClient(4, async (_url, opts) => {
+    if (cancelFn) cancelFn();
+    if (opts?.signal?.aborted) {
+      const e = new Error("Aborted");
+      e.name = "AbortError";
+      throw e;
+    }
+    return { ok: true, status: 200, json: async () => ({ tempo: 120, energy: 0.7 }) };
+  });
+  const origProgress = c.window.ui.progress;
+  c.window.ui.progress = (k, t, s, p, opts) => {
+    if (opts?.onCancel) cancelFn = opts.onCancel;
+    return origProgress(k, t, s, p, opts);
+  };
+  await c.click(0);
+  expect(c.moves).toEqual([]);
+  expect(c.created).toEqual([]);
+  expect(c.notices.at(-1)).toBe("Wayfinder: Cancelled");
+});
+
+test("crawler modal default playlist name uses Wayfinder branding instead of DJ Crawl", async () => {
+  const c = createClient();
+  const flatten = el => [el, ...(el.children || []).flatMap(flatten)];
+  let defaultName = null;
+  c.onDialog = (dialog) => {
+    const inputs = flatten(dialog).filter(el => el.tag === "input");
+    const nameInput = inputs.find(el => typeof el.value === "string" && el.value.includes("—"));
+    defaultName = nameInput?.value || null;
+    dialog.close();
+  };
+  await c.window.ui.crawlerModal([{ type: "playlist", uri, name: "Late Night" }]);
+  expect(defaultName).toBe("Wayfinder — Late Night");
 });

@@ -13,7 +13,7 @@ const WayfinderCrawlerAdapter = (() => {
 
   const queues = new WeakMap();
 
-  function create({ Spicetify, Core, Crawler, audioFeatures, getToken, log = () => {} }) {
+  function create({ Spicetify, Core, Crawler, audioFeatures, getToken, creditsCache = null, log = () => {} }) {
     const Platform = Spicetify.Platform;
     // Opening another tray must not reset the request pacing.
     if (!queues.has(Crawler)) queues.set(Crawler, Crawler.createQueue({ concurrency: 3, minIntervalMs: 260 }));
@@ -49,17 +49,57 @@ const WayfinderCrawlerAdapter = (() => {
       }
     };
 
-    function readLocalCache(key) {
+    let legacySwept = false;
+    function sweepLegacyCreditsCache() {
+      if (legacySwept || typeof localStorage === "undefined") return;
+      legacySwept = true;
+      try {
+        const now = Date.now();
+        const stale = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k || !k.startsWith(CREDITS_CACHE_PREFIX)) continue;
+          try {
+            const parsed = JSON.parse(localStorage.getItem(k) || "null");
+            if (!parsed || !parsed.ts || now - parsed.ts >= CREDITS_TTL_MS) stale.push(k);
+          } catch { stale.push(k); }
+        }
+        for (const k of stale) localStorage.removeItem(k);
+      } catch { /* ignore */ }
+    }
+
+    async function readCreditsCache(key) {
+      sweepLegacyCreditsCache();
+      if (creditsCache?.get) {
+        try {
+          const hit = await creditsCache.get(key);
+          if (Array.isArray(hit) && hit.length) return hit;
+        } catch { /* fallback */ }
+      }
       try {
         const raw = typeof localStorage !== "undefined" ? localStorage.getItem(CREDITS_CACHE_PREFIX + key) : null;
         if (!raw) return null;
         const parsed = JSON.parse(raw);
-        if (parsed && parsed.ts && Date.now() - parsed.ts < CREDITS_TTL_MS) return parsed.data;
+        if (parsed && parsed.ts && Date.now() - parsed.ts < CREDITS_TTL_MS && Array.isArray(parsed.data)) {
+          if (creditsCache?.put) {
+            creditsCache.put(key, parsed.data).catch(() => {});
+            localStorage.removeItem(CREDITS_CACHE_PREFIX + key);
+          }
+          return parsed.data;
+        }
+        localStorage.removeItem(CREDITS_CACHE_PREFIX + key);
       } catch { /* ignore */ }
       return null;
     }
 
-    function writeLocalCache(key, data) {
+    async function writeCreditsCache(key, data) {
+      if (creditsCache?.put) {
+        try {
+          await creditsCache.put(key, data);
+          if (typeof localStorage !== "undefined") localStorage.removeItem(CREDITS_CACHE_PREFIX + key);
+          return;
+        } catch { /* fallback to localStorage */ }
+      }
       try {
         if (typeof localStorage !== "undefined") {
           localStorage.setItem(CREDITS_CACHE_PREFIX + key, JSON.stringify({ ts: Date.now(), data }));
@@ -526,7 +566,7 @@ const WayfinderCrawlerAdapter = (() => {
         const id = Crawler.trackIdFromUri(trackUriOrId) || trackUriOrId;
         if (!id) return [];
         diag.creditsRequested++;
-        const hit = readLocalCache(id);
+        const hit = await readCreditsCache(id);
         if (hit?.length) { diag.creditsFound++; return hit; }
 
         const uri = `spotify:track:${id}`;
@@ -565,7 +605,7 @@ const WayfinderCrawlerAdapter = (() => {
           add(entry, entry.role || entry.roleTitle);
           for (const role of list(entry.roles)) add(entry, role);
         }
-        if (credits.length) { diag.creditsFound++; writeLocalCache(id, credits); }
+        if (credits.length) { diag.creditsFound++; await writeCreditsCache(id, credits); }
         return credits;
       }),
 
@@ -597,14 +637,14 @@ const WayfinderCrawlerAdapter = (() => {
         return { totalTracks, readCount: items.length, uris, tracks: items.map(it => normTrack(it)).filter(Boolean) };
       },
 
-      enrichAudioFeatures: async (trackIds) => {
+      enrichAudioFeatures: async (trackIds, signal) => {
         const unique = [...new Set((trackIds || []).filter(Boolean))];
         if (!unique.length || !audioFeatures) return {};
         const out = {};
         try {
           // Audio-features uses spclient's own 4-worker queue & local backoff so a
           // transient 429 on audio-attributes never freezes or aborts the whole crawl.
-          const { features } = await audioFeatures(unique);
+          const { features } = await audioFeatures(unique, null, signal);
           for (const id of unique) {
             const a = features?.[id];
             if (!a) continue;
@@ -617,6 +657,7 @@ const WayfinderCrawlerAdapter = (() => {
             };
           }
         } catch (e) {
+          if (e?.name === "AbortError") throw e;
           recordErr("audio", e?.message || String(e));
         }
         return out;
