@@ -730,6 +730,14 @@ const WayfinderCrawler = (() => {
     const targetSize = clamp(Number(opts.targetSize) || 50, 10, 200);
     const includeSeeds = opts.includeSeeds !== false;
     const onProgress = opts.onProgress || (() => {});
+    const signal = opts.signal || null;
+    const checkAborted = () => {
+      if (!signal?.aborted) return;
+      const err = new Error("Search cancelled");
+      err.name = "AbortError";
+      throw err;
+    };
+    checkAborted();
     const beamWidths = opts.beamWidths || [20, 14, 10, 8];
     const kappas = [0.55, 1.0, 1.25, 1.4];
 
@@ -768,6 +776,7 @@ const WayfinderCrawler = (() => {
     onProgress({ round: 0, totalRounds: rounds, phase: "Resolving seeds…", candidates: 0, artistsExpanded: 0 });
 
     for (const s of seeds) {
+      checkAborted();
       const groupDist = new Map();
       if (s.type === "track") {
         if (s.uri) sourceKeys.add(s.uri);
@@ -847,8 +856,10 @@ const WayfinderCrawler = (() => {
     }
 
     if (adapter.enrichAudioFeatures && seedTracks.length) {
+      checkAborted();
       const seedIds = seedTracks.map((t) => trackIdFromUri(t.uri)).filter(Boolean);
-      const featMap = await adapter.enrichAudioFeatures(seedIds);
+      const featMap = await adapter.enrichAudioFeatures(seedIds, signal);
+      checkAborted();
       for (const tr of seedTracks) {
         const f = featMap?.[trackIdFromUri(tr.uri)];
         if (f) {
@@ -1055,6 +1066,7 @@ const WayfinderCrawler = (() => {
     const pendingAlbums = [];
     const featureRequests = new Set();
     async function hydrate(candidates) {
+      checkAborted();
       if (!adapter.enrichAudioFeatures) return;
       const pending = new Map();
       for (const c of candidates) {
@@ -1065,12 +1077,14 @@ const WayfinderCrawler = (() => {
         featureRequests.add(id);
       }
       if (!pending.size) return;
-      const features = await adapter.enrichAudioFeatures([...pending.keys()]);
+      const features = await adapter.enrichAudioFeatures([...pending.keys()], signal);
+      checkAborted();
       for (const [id, track] of pending) enrich(track, features?.[id]);
     }
 
     let selection;
     for (let r = 1; r <= limit; r++) {
+      checkAborted();
       const kappa = kappas[Math.min(r - 1, kappas.length - 1)];
       const beam = beamWidths[Math.min(r - 1, beamWidths.length - 1)];
 
@@ -1159,6 +1173,7 @@ const WayfinderCrawler = (() => {
 
       if (adapter.getArtistGraph) {
         for (const aUri of frontierArtists) {
+          checkAborted();
           if (expandedArtists.has(aUri)) continue;
           expandedArtists.add(aUri);
           const ag = await adapter.getArtistGraph(aUri);
@@ -1252,6 +1267,7 @@ const WayfinderCrawler = (() => {
         }
         let scannedAlb = 0;
         while (albumsToScan.length && scannedAlb < maxAlbumsThisRound) {
+          checkAborted();
           const item = albumsToScan.shift();
           const albUri = item.alb.uri;
           if (expandedAlbums.has(albUri)) continue;
@@ -1285,6 +1301,7 @@ const WayfinderCrawler = (() => {
       // Expand track credits (producers & writers) + optional external similar (e.g. Last.fm / MusicBrainz)
       const tracksToExpand = frontierTracks.filter((t) => t?.uri && !expandedTracks.has(t.uri)).slice(0, Math.max(5, Math.ceil(beam * 0.45)));
       for (const tr of tracksToExpand) {
+        checkAborted();
         expandedTracks.add(tr.uri);
         if (adapter.getTrackCredits && r <= 2) {
           const credits = await adapter.getTrackCredits(trackIdFromUri(tr.uri));
@@ -1311,6 +1328,7 @@ const WayfinderCrawler = (() => {
           }
         }
         if (adapter.getExternalSimilar) {
+          checkAborted();
           const sims = await adapter.getExternalSimilar(tr, { round: r, mode });
           for (const hit of sims || []) {
             ingestTrack(hit, r, hit.weight || 0.85, { from: tr.uri, weight: hit.weight || 0.85, type: "track_sim" });
@@ -1338,6 +1356,7 @@ const WayfinderCrawler = (() => {
     if (!selection) selection = await curate();
 
     async function curate() {
+      checkAborted();
       onProgress({
         round: rounds,
         totalRounds: rounds,

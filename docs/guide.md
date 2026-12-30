@@ -24,4 +24,4 @@
 
 ## Recover an interrupted edit
 
-If an update pauses, keep Spotify open. [Check the current order before resuming or restoring it](mixing.md#undo-or-recover-an-order). Reloading clears the recovery information.
+If an update pauses, keep Spotify open or reload safely — recovery data is stored locally for up to 24 hours. [Check the current order before resuming or restoring it](mixing.md#undo-or-recover-an-order).

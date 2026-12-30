@@ -28,7 +28,7 @@ Sorting changes the playlist for everyone and requires edit access. It preserves
 
 ## Undo or recover an order
 
-**After a completed reorder**, choose **Wayfinder → Undo last reorder** on that playlist. Wayfinder checks the current order before asking for confirmation. It remembers only the latest successful reorder. Reloading Spotify clears the undo record. Undo cannot restore deleted tracks or transition edits.
+**After a completed reorder**, choose **Wayfinder → Undo last reorder** on that playlist. Wayfinder checks the current order before asking for confirmation. It remembers only the latest successful reorder for the current Spotify session. Closing Spotify clears the undo record. Undo cannot restore deleted tracks or transition edits.
 
 **If a reorder pauses**, keep Spotify open. Wait for it to sync, check **Custom order**, then open the playlist’s **Wayfinder** menu.
 
@@ -37,6 +37,6 @@ Sorting changes the playlist for everyone and requires edit access. It preserves
 
 Both actions require confirmation. Wayfinder checks the order before writing and after each batch, but another edit can still arrive between checks. Recovery requires an exact match to the last confirmed or pending order. If someone changed the playlist, review it before starting over.
 
-Wayfinder keeps recovery information for up to five interrupted playlists in memory. Reloading or replacing the installation clears it.
+Wayfinder keeps recovery information for up to five interrupted playlists in local storage for 24 hours, so it survives a Spotify reload. Clearing browser storage or replacing the profile clears it.
 
 [User guide](guide.md) · [Tune transitions](transitions.md) · [How mixing works](how-it-works.md)

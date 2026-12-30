@@ -3943,6 +3943,14 @@ const WayfinderCrawler = (() => {
     const targetSize = clamp(Number(opts.targetSize) || 50, 10, 200);
     const includeSeeds = opts.includeSeeds !== false;
     const onProgress = opts.onProgress || (() => {});
+    const signal = opts.signal || null;
+    const checkAborted = () => {
+      if (!signal?.aborted) return;
+      const err = new Error("Search cancelled");
+      err.name = "AbortError";
+      throw err;
+    };
+    checkAborted();
     const beamWidths = opts.beamWidths || [20, 14, 10, 8];
     const kappas = [0.55, 1.0, 1.25, 1.4];
 
@@ -3981,6 +3989,7 @@ const WayfinderCrawler = (() => {
     onProgress({ round: 0, totalRounds: rounds, phase: "Resolving seeds…", candidates: 0, artistsExpanded: 0 });
 
     for (const s of seeds) {
+      checkAborted();
       const groupDist = new Map();
       if (s.type === "track") {
         if (s.uri) sourceKeys.add(s.uri);
@@ -4060,8 +4069,10 @@ const WayfinderCrawler = (() => {
     }
 
     if (adapter.enrichAudioFeatures && seedTracks.length) {
+      checkAborted();
       const seedIds = seedTracks.map((t) => trackIdFromUri(t.uri)).filter(Boolean);
-      const featMap = await adapter.enrichAudioFeatures(seedIds);
+      const featMap = await adapter.enrichAudioFeatures(seedIds, signal);
+      checkAborted();
       for (const tr of seedTracks) {
         const f = featMap?.[trackIdFromUri(tr.uri)];
         if (f) {
@@ -4268,6 +4279,7 @@ const WayfinderCrawler = (() => {
     const pendingAlbums = [];
     const featureRequests = new Set();
     async function hydrate(candidates) {
+      checkAborted();
       if (!adapter.enrichAudioFeatures) return;
       const pending = new Map();
       for (const c of candidates) {
@@ -4278,12 +4290,14 @@ const WayfinderCrawler = (() => {
         featureRequests.add(id);
       }
       if (!pending.size) return;
-      const features = await adapter.enrichAudioFeatures([...pending.keys()]);
+      const features = await adapter.enrichAudioFeatures([...pending.keys()], signal);
+      checkAborted();
       for (const [id, track] of pending) enrich(track, features?.[id]);
     }
 
     let selection;
     for (let r = 1; r <= limit; r++) {
+      checkAborted();
       const kappa = kappas[Math.min(r - 1, kappas.length - 1)];
       const beam = beamWidths[Math.min(r - 1, beamWidths.length - 1)];
 
@@ -4372,6 +4386,7 @@ const WayfinderCrawler = (() => {
 
       if (adapter.getArtistGraph) {
         for (const aUri of frontierArtists) {
+          checkAborted();
           if (expandedArtists.has(aUri)) continue;
           expandedArtists.add(aUri);
           const ag = await adapter.getArtistGraph(aUri);
@@ -4465,6 +4480,7 @@ const WayfinderCrawler = (() => {
         }
         let scannedAlb = 0;
         while (albumsToScan.length && scannedAlb < maxAlbumsThisRound) {
+          checkAborted();
           const item = albumsToScan.shift();
           const albUri = item.alb.uri;
           if (expandedAlbums.has(albUri)) continue;
@@ -4498,6 +4514,7 @@ const WayfinderCrawler = (() => {
       // Expand track credits (producers & writers) + optional external similar (e.g. Last.fm / MusicBrainz)
       const tracksToExpand = frontierTracks.filter((t) => t?.uri && !expandedTracks.has(t.uri)).slice(0, Math.max(5, Math.ceil(beam * 0.45)));
       for (const tr of tracksToExpand) {
+        checkAborted();
         expandedTracks.add(tr.uri);
         if (adapter.getTrackCredits && r <= 2) {
           const credits = await adapter.getTrackCredits(trackIdFromUri(tr.uri));
@@ -4524,6 +4541,7 @@ const WayfinderCrawler = (() => {
           }
         }
         if (adapter.getExternalSimilar) {
+          checkAborted();
           const sims = await adapter.getExternalSimilar(tr, { round: r, mode });
           for (const hit of sims || []) {
             ingestTrack(hit, r, hit.weight || 0.85, { from: tr.uri, weight: hit.weight || 0.85, type: "track_sim" });
@@ -4551,6 +4569,7 @@ const WayfinderCrawler = (() => {
     if (!selection) selection = await curate();
 
     async function curate() {
+      checkAborted();
       onProgress({
         round: rounds,
         totalRounds: rounds,
@@ -4818,7 +4837,7 @@ const WayfinderCrawlerAdapter = (() => {
 
   const queues = new WeakMap();
 
-  function create({ Spicetify, Core, Crawler, audioFeatures, getToken, log = () => {} }) {
+  function create({ Spicetify, Core, Crawler, audioFeatures, getToken, creditsCache = null, log = () => {} }) {
     const Platform = Spicetify.Platform;
     // Opening another tray must not reset the request pacing.
     if (!queues.has(Crawler)) queues.set(Crawler, Crawler.createQueue({ concurrency: 3, minIntervalMs: 260 }));
@@ -4854,17 +4873,57 @@ const WayfinderCrawlerAdapter = (() => {
       }
     };
 
-    function readLocalCache(key) {
+    let legacySwept = false;
+    function sweepLegacyCreditsCache() {
+      if (legacySwept || typeof localStorage === "undefined") return;
+      legacySwept = true;
+      try {
+        const now = Date.now();
+        const stale = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k || !k.startsWith(CREDITS_CACHE_PREFIX)) continue;
+          try {
+            const parsed = JSON.parse(localStorage.getItem(k) || "null");
+            if (!parsed || !parsed.ts || now - parsed.ts >= CREDITS_TTL_MS) stale.push(k);
+          } catch { stale.push(k); }
+        }
+        for (const k of stale) localStorage.removeItem(k);
+      } catch { /* ignore */ }
+    }
+
+    async function readCreditsCache(key) {
+      sweepLegacyCreditsCache();
+      if (creditsCache?.get) {
+        try {
+          const hit = await creditsCache.get(key);
+          if (Array.isArray(hit) && hit.length) return hit;
+        } catch { /* fallback */ }
+      }
       try {
         const raw = typeof localStorage !== "undefined" ? localStorage.getItem(CREDITS_CACHE_PREFIX + key) : null;
         if (!raw) return null;
         const parsed = JSON.parse(raw);
-        if (parsed && parsed.ts && Date.now() - parsed.ts < CREDITS_TTL_MS) return parsed.data;
+        if (parsed && parsed.ts && Date.now() - parsed.ts < CREDITS_TTL_MS && Array.isArray(parsed.data)) {
+          if (creditsCache?.put) {
+            creditsCache.put(key, parsed.data).catch(() => {});
+            localStorage.removeItem(CREDITS_CACHE_PREFIX + key);
+          }
+          return parsed.data;
+        }
+        localStorage.removeItem(CREDITS_CACHE_PREFIX + key);
       } catch { /* ignore */ }
       return null;
     }
 
-    function writeLocalCache(key, data) {
+    async function writeCreditsCache(key, data) {
+      if (creditsCache?.put) {
+        try {
+          await creditsCache.put(key, data);
+          if (typeof localStorage !== "undefined") localStorage.removeItem(CREDITS_CACHE_PREFIX + key);
+          return;
+        } catch { /* fallback to localStorage */ }
+      }
       try {
         if (typeof localStorage !== "undefined") {
           localStorage.setItem(CREDITS_CACHE_PREFIX + key, JSON.stringify({ ts: Date.now(), data }));
@@ -5331,7 +5390,7 @@ const WayfinderCrawlerAdapter = (() => {
         const id = Crawler.trackIdFromUri(trackUriOrId) || trackUriOrId;
         if (!id) return [];
         diag.creditsRequested++;
-        const hit = readLocalCache(id);
+        const hit = await readCreditsCache(id);
         if (hit?.length) { diag.creditsFound++; return hit; }
 
         const uri = `spotify:track:${id}`;
@@ -5370,7 +5429,7 @@ const WayfinderCrawlerAdapter = (() => {
           add(entry, entry.role || entry.roleTitle);
           for (const role of list(entry.roles)) add(entry, role);
         }
-        if (credits.length) { diag.creditsFound++; writeLocalCache(id, credits); }
+        if (credits.length) { diag.creditsFound++; await writeCreditsCache(id, credits); }
         return credits;
       }),
 
@@ -5402,14 +5461,14 @@ const WayfinderCrawlerAdapter = (() => {
         return { totalTracks, readCount: items.length, uris, tracks: items.map(it => normTrack(it)).filter(Boolean) };
       },
 
-      enrichAudioFeatures: async (trackIds) => {
+      enrichAudioFeatures: async (trackIds, signal) => {
         const unique = [...new Set((trackIds || []).filter(Boolean))];
         if (!unique.length || !audioFeatures) return {};
         const out = {};
         try {
           // Audio-features uses spclient's own 4-worker queue & local backoff so a
           // transient 429 on audio-attributes never freezes or aborts the whole crawl.
-          const { features } = await audioFeatures(unique);
+          const { features } = await audioFeatures(unique, null, signal);
           for (const id of unique) {
             const a = features?.[id];
             if (!a) continue;
@@ -5422,6 +5481,7 @@ const WayfinderCrawlerAdapter = (() => {
             };
           }
         } catch (e) {
+          if (e?.name === "AbortError") throw e;
           recordErr("audio", e?.message || String(e));
         }
         return out;
@@ -5907,6 +5967,9 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-progress-bar{height:4px;border-radius:999px;background:rgba(255,255,255,.14);overflow:hidden;margin-top:7px}
 .wayfinder-progress-fill{height:100%;width:0%;background:var(--wayfinder-aurora);border-radius:999px;transition:width .25s ease}
 .wayfinder-progress-fill.is-warn{background:#f5c56b}
+.wayfinder-progress-cancel{cursor:pointer;font:inherit;font-size:12px;font-weight:700;border-radius:999px;padding:6px 12px;border:1px solid var(--wayfinder-border);background:var(--wayfinder-elev);color:var(--wayfinder-text);flex:none}
+.wayfinder-progress-cancel:hover:not(:disabled){background:var(--wayfinder-hover)}
+.wayfinder-progress-cancel:disabled{opacity:.5;cursor:default}
 .wayfinder-banner{border-radius:12px;padding:13px 16px;pointer-events:auto;border-left:4px solid var(--wayfinder-accent);display:flex;flex-direction:column;gap:8px}
 .wayfinder-banner.is-warn{border-left-color:#f5c56b;background:linear-gradient(155deg,#2e2617,var(--wayfinder-bg) 36%,var(--wayfinder-bg))}
 .wayfinder-banner-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
@@ -6002,7 +6065,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     }
   }
 
-  function progress(uri, title, detail, pct = null) {
+  function progress(uri, title, detail, pct = null, opts = null) {
     if (!active.has(uri)) {
       const row = element("div", "", "wayfinder-progress");
       row.setAttribute("role", "status");
@@ -6010,11 +6073,14 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       const heading = element("strong"), sub = element("small");
       const bar = element("div", "", "wayfinder-progress-bar");
       const fill = element("div", "", "wayfinder-progress-fill");
+      const cancelBtn = element("button", "Cancel", "wayfinder-progress-cancel");
+      cancelBtn.type = "button";
+      cancelBtn.style.display = "none";
       bar.append(fill);
       body.append(heading, sub, bar);
-      row.append(element("i", "", "wayfinder-mark"), body);
+      row.append(element("i", "", "wayfinder-mark"), body, cancelBtn);
       stack.append(row);
-      active.set(uri, { row, heading, sub, bar, fill });
+      active.set(uri, { row, heading, sub, bar, fill, cancelBtn, onCancel: null });
       syncStackMount();
     }
     const entry = active.get(uri);
@@ -6027,6 +6093,20 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       entry.fill.className = "wayfinder-progress-fill" + (isPaused ? " is-warn" : "");
     } else {
       entry.bar.style.display = "none";
+    }
+    if (opts && "onCancel" in opts) {
+      const fn = typeof opts.onCancel === "function" ? opts.onCancel : null;
+      if (entry.onCancel !== fn) {
+        entry.onCancel = fn;
+        entry.cancelBtn.disabled = false;
+        entry.cancelBtn.textContent = "Cancel";
+      }
+      entry.cancelBtn.style.display = fn ? "" : "none";
+      entry.cancelBtn.onclick = fn ? () => {
+        entry.cancelBtn.disabled = true;
+        entry.cancelBtn.textContent = "Cancelling…";
+        fn();
+      } : null;
     }
   }
 
@@ -6723,7 +6803,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         chip.onclick = () => { seeds = seeds.filter(s => s.uri !== seed.uri); renderSeeds(true); };
         seedWrap.append(chip);
       }
-      if (!customName) nameInput.value = "DJ Crawl — " + (seeds[0]?.name || "Custom Mix");
+      if (!customName) nameInput.value = "Wayfinder — " + (seeds[0]?.name || "Custom Mix");
       renderResults();
     }
 
@@ -6766,7 +6846,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     const nameRow = element("label", "Playlist name");
     const nameInput = document.createElement("input");
     nameInput.type = "text";
-    nameInput.value = defaultName || `DJ Crawl — ${seeds[0]?.name || "Custom Mix"}`;
+    nameInput.value = defaultName || `Wayfinder — ${seeds[0]?.name || "Custom Mix"}`;
     nameInput.style.cssText = "background:var(--wayfinder-surface);color:var(--wayfinder-text);font:inherit;border:1px solid #696969;padding:8px 10px;border-radius:8px;width:58%;font-weight:400";
     nameInput.oninput = () => { customName = !!nameInput.value.trim(); };
     nameRow.append(nameInput);
@@ -6817,7 +6897,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         if (dialog.returnValue !== "crawl" || !seeds.length) return resolve(null);
         resolve({
           seeds,
-          name: nameInput.value.trim() || `DJ Crawl — ${seeds[0]?.name || "Custom Mix"}`,
+          name: nameInput.value.trim() || `Wayfinder — ${seeds[0]?.name || "Custom Mix"}`,
           rounds: Number(roundsCtl.sel.value),
           targetSize: selectedSize,
           mode: selectedMode,
@@ -7272,14 +7352,18 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 
   return {
     confirm, filterModal, crawlerModal, progress, clear, banner, clearBanner,
-    toggleHub, closeHub, refreshHub, tune, scanStatus,
+    toggleHub, closeHub, refreshHub, isHubOpen: () => !!hubEl, tune, scanStatus,
   };
 })();
 
-// Shared by Wayfinder, Undo and the Year column. Keep only the latest undo in memory.
+// Shared by Wayfinder, Undo and the Year column. Recovery persists across reloads (24h TTL); undo persists for the session.
 const WayfinderPlaylist = (() => {
   const audioOptions = { trackExtensions: [28, 218, 219, 222] }; // CUEPOINTS, VOCAL_ACTIVITY, MIXABILITY, AUDIO_ATTRIBUTES_V2
   const fallbackAudioOptions = { trackExtensions: [222] }; // AUDIO_ATTRIBUTES_V2
+  const RECOVERY_KEY = "wayfinder-recovery-v1";
+  const UNDO_KEY = "wayfinder-undo-v1";
+  const RECOVERY_TTL_MS = 24 * 60 * 60 * 1000;
+  const MAX_INTERRUPTED = 5;
   const busy = new Set();
   const id = (uri) => uri.split(":").pop(); // legacy user playlist and playlist URIs
   let undo;
@@ -7346,6 +7430,104 @@ const WayfinderPlaylist = (() => {
     const byUid = new Map(a.map((e) => [e.uid, e.uri]));
     return b.every((e) => byUid.get(e.uid) === e.uri && byUid.delete(e.uid));
   };
+
+  function validOrder(list) {
+    if (!Array.isArray(list) || !list.length) return false;
+    const seen = new Set();
+    for (const e of list) {
+      if (!e || typeof e.uid !== "string" || !e.uid.trim() || typeof e.uri !== "string" || !e.uri.trim() || seen.has(e.uid)) return false;
+      seen.add(e.uid);
+    }
+    return true;
+  }
+
+  function sanitizeOrder(list) {
+    return list.map(({ uid, uri }) => ({ uid, uri }));
+  }
+
+  function persistInterrupted() {
+    try {
+      if (typeof localStorage === "undefined") return;
+      if (!interrupted.size) { localStorage.removeItem(RECOVERY_KEY); return; }
+      const payload = {};
+      for (const [key, rec] of interrupted.entries()) {
+        payload[key] = {
+          original: sanitizeOrder(rec.original),
+          desired: sanitizeOrder(rec.desired),
+          restoring: !!rec.restoring,
+          known: (rec.known || []).map(sanitizeOrder),
+          verified: Number.isInteger(rec.verified) ? rec.verified : 0,
+          name: typeof rec.name === "string" ? rec.name : "",
+          savedAt: Number.isFinite(rec.savedAt) ? rec.savedAt : Date.now(),
+        };
+      }
+      localStorage.setItem(RECOVERY_KEY, JSON.stringify(payload));
+    } catch { /* ignore storage quota or private mode errors */ }
+  }
+
+  function hydrateInterrupted() {
+    try {
+      if (typeof localStorage === "undefined") return;
+      const raw = localStorage.getItem(RECOVERY_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) { localStorage.removeItem(RECOVERY_KEY); return; }
+      const now = Date.now();
+      let dirty = false;
+      for (const [key, rec] of Object.entries(parsed)) {
+        if (!key || !rec || typeof rec !== "object" || !Number.isFinite(rec.savedAt) || now - rec.savedAt > RECOVERY_TTL_MS ||
+            !validOrder(rec.original) || !validOrder(rec.desired) || !sameEntrySet(rec.original, rec.desired) ||
+            !Array.isArray(rec.known) || !rec.known.length || !rec.known.every((k) => validOrder(k) && sameEntrySet(rec.original, k))) {
+          dirty = true;
+          continue;
+        }
+        interrupted.set(key, {
+          original: sanitizeOrder(rec.original),
+          desired: sanitizeOrder(rec.desired),
+          restoring: !!rec.restoring,
+          known: rec.known.map(sanitizeOrder),
+          verified: Number.isInteger(rec.verified) && rec.verified >= 0 ? rec.verified : 0,
+          name: typeof rec.name === "string" ? rec.name : "",
+          savedAt: rec.savedAt,
+        });
+        if (interrupted.size > MAX_INTERRUPTED) {
+          interrupted.delete(interrupted.keys().next().value);
+          dirty = true;
+        }
+      }
+      if (dirty) persistInterrupted();
+    } catch { /* ignore malformed storage */ }
+  }
+
+  function persistUndo() {
+    try {
+      if (typeof sessionStorage === "undefined") return;
+      if (!undo) { sessionStorage.removeItem(UNDO_KEY); return; }
+      sessionStorage.setItem(UNDO_KEY, JSON.stringify({
+        uri: undo.uri,
+        original: sanitizeOrder(undo.original),
+        desired: sanitizeOrder(undo.desired),
+      }));
+    } catch { /* ignore storage quota or private mode errors */ }
+  }
+
+  function hydrateUndo() {
+    try {
+      if (typeof sessionStorage === "undefined") return;
+      const raw = sessionStorage.getItem(UNDO_KEY);
+      if (!raw) return;
+      const rec = JSON.parse(raw);
+      if (!rec || typeof rec !== "object" || typeof rec.uri !== "string" || !rec.uri.trim() ||
+          !validOrder(rec.original) || !validOrder(rec.desired) || !sameEntrySet(rec.original, rec.desired)) {
+        sessionStorage.removeItem(UNDO_KEY);
+        return;
+      }
+      undo = { uri: rec.uri, original: sanitizeOrder(rec.original), desired: sanitizeOrder(rec.desired) };
+    } catch { /* ignore malformed storage */ }
+  }
+
+  hydrateInterrupted();
+  hydrateUndo();
 
   // Some clients may keep selected rows in playlist order. Split the target
   // into runs already in that order, then stably sort by run number, one bit
@@ -7529,8 +7711,9 @@ const WayfinderPlaylist = (() => {
       }
     } catch (e) {
       const known = [...history, pending].filter(Boolean);
-      interrupted.set(key, { original: prior?.original ?? original, desired, restoring, known, verified, name: snapshot.name });
-      if (interrupted.size > 5) interrupted.delete(interrupted.keys().next().value);
+      interrupted.set(key, { original: prior?.original ?? original, desired, restoring, known, verified, name: snapshot.name, savedAt: Date.now() });
+      if (interrupted.size > MAX_INTERRUPTED) interrupted.delete(interrupted.keys().next().value);
+      persistInterrupted();
       WayfinderUI.banner?.(uri, {
         tone: "warn",
         title: `Sync paused after ${verified} verified move${verified === 1 ? "" : "s"}`,
@@ -7546,14 +7729,14 @@ const WayfinderPlaylist = (() => {
     }
     WayfinderUI.clearBanner?.(uri);
     if (restoring) {
-      if (undo && id(undo.uri) === id(uri)) undo = undefined;
-    } else undo = { uri, original: prior?.original ?? original, desired };
+      if (undo && id(undo.uri) === id(uri)) { undo = undefined; persistUndo(); }
+    } else { undo = { uri, original: prior?.original ?? original, desired }; persistUndo(); }
     return true;
   }
 
   function forgetOrder(uri) {
-    interrupted.delete(id(uri));
-    if (undo && id(undo.uri) === id(uri)) undo = undefined;
+    if (interrupted.delete(id(uri))) persistInterrupted();
+    if (undo && id(undo.uri) === id(uri)) { undo = undefined; persistUndo(); }
     WayfinderUI.clearBanner?.(uri);
   }
 
@@ -7562,7 +7745,10 @@ const WayfinderPlaylist = (() => {
   async function recover(uri, rollback = false) {
     const key = id(uri), saved = interrupted.get(key);
     const snapshot = await read(uri);
-    if (saved && !sameEntrySet(saved.original, snapshot.items)) interrupted.delete(key);
+    if (saved && !sameEntrySet(saved.original, snapshot.items)) {
+      interrupted.delete(key);
+      persistInterrupted();
+    }
     const matchesKnown = !!saved && (
       saved.known.some(order => same(order, snapshot.items)) ||
       (!snapshot.isCollaborative && sameEntrySet(saved.original, snapshot.items))
@@ -7573,8 +7759,9 @@ const WayfinderPlaylist = (() => {
     if (!await WayfinderUI.confirm(snapshot.name, rollback ? "Restore order before interruption" : "Resume interrupted reorder", target.length)) return;
     await applyConfirmed(uri, snapshot, target, rollback || saved.restoring, saved);
     interrupted.delete(key);
-    if (!rollback && !saved.restoring) undo = { uri, original: saved.original, desired: target };
-    if (saved.restoring && !rollback && undo && id(undo.uri) === key) undo = undefined;
+    persistInterrupted();
+    if (!rollback && !saved.restoring) { undo = { uri, original: saved.original, desired: target }; persistUndo(); }
+    if (saved.restoring && !rollback && undo && id(undo.uri) === key) { undo = undefined; persistUndo(); }
     Spicetify.showNotification("Wayfinder: order verified");
   }
 
@@ -7605,8 +7792,10 @@ const WayfinderPlaylist = (() => {
   const say = (msg, isError = false) => Spicetify.showNotification(`Wayfinder: ${msg}`, isError);
   const log = (...a) => console.log("[Wayfinder]", ...a);
 
-  // --- Local Audio-Features Cache (IndexedDB with in-memory fallback) ---
+  // --- Local Audio-Features & Credits Cache (IndexedDB with in-memory fallback) ---
   const memCache = new Map();
+  const creditsMem = new Map();
+  const CREDITS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
   let dbPromise = null;
 
   function openCacheDB() {
@@ -7614,10 +7803,11 @@ const WayfinderPlaylist = (() => {
     if (typeof indexedDB === "undefined") return Promise.resolve(null);
     dbPromise = new Promise((resolve) => {
       try {
-        const req = indexedDB.open("dj-mix-audio-cache", 1);
+        const req = indexedDB.open("dj-mix-audio-cache", 2);
         req.onupgradeneeded = () => {
           const db = req.result;
           if (!db.objectStoreNames.contains("features")) db.createObjectStore("features");
+          if (!db.objectStoreNames.contains("credits")) db.createObjectStore("credits");
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = req.onblocked = () => resolve(null);
@@ -7677,6 +7867,56 @@ const WayfinderPlaylist = (() => {
     });
   }
 
+  const creditsCache = {
+    async get(id) {
+      if (!id) return null;
+      if (creditsMem.has(id)) {
+        const rec = creditsMem.get(id);
+        if (rec && Date.now() - rec.ts <= CREDITS_TTL_MS) return rec.credits;
+        creditsMem.delete(id);
+      }
+      const db = await openCacheDB();
+      if (!db || !db.objectStoreNames?.contains?.("credits")) return null;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction("credits", "readonly");
+          const req = tx.objectStore("credits").get(id);
+          req.onsuccess = () => {
+            const rec = req.result;
+            if (!rec || !Array.isArray(rec.credits) || !Number.isFinite(rec.ts)) { resolve(null); return; }
+            if (Date.now() - rec.ts > CREDITS_TTL_MS) {
+              try { db.transaction("credits", "readwrite").objectStore("credits").delete(id); } catch { /* ignore */ }
+              resolve(null);
+              return;
+            }
+            creditsMem.set(id, rec);
+            resolve(rec.credits);
+          };
+          req.onerror = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+    },
+    async put(id, credits) {
+      if (!id || !Array.isArray(credits)) return;
+      const rec = { ts: Date.now(), credits };
+      creditsMem.set(id, rec);
+      const db = await openCacheDB();
+      if (!db || !db.objectStoreNames?.contains?.("credits")) return;
+      await new Promise((resolve) => {
+        try {
+          const tx = db.transaction("credits", "readwrite");
+          tx.objectStore("credits").put(rec, id);
+          tx.oncomplete = () => resolve();
+          tx.onerror = tx.onabort = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+    },
+  };
+
   let tokenRefreshPromise = null;
   async function token(refresh = false) {
     if (refresh || !Platform.Session?.accessToken) {
@@ -7724,9 +7964,36 @@ const WayfinderPlaylist = (() => {
     return result;
   }
 
+  function abortError(msg = "Cancelled") {
+    const e = Error(msg);
+    e.name = "AbortError";
+    return e;
+  }
+  const isAbortError = (e) => e?.name === "AbortError";
+  function checkAborted(signal) {
+    if (signal?.aborted) throw abortError();
+  }
+  function sleep(ms, signal) {
+    if (!signal) return new Promise((r) => setTimeout(r, ms));
+    if (signal.aborted) return Promise.reject(abortError());
+    return new Promise((resolve, reject) => {
+      const onAbort = () => { clearTimeout(t); reject(abortError()); };
+      const t = setTimeout(() => { signal.removeEventListener?.("abort", onAbort); resolve(); }, ms);
+      signal.addEventListener?.("abort", onAbort, { once: true });
+    });
+  }
+  function buildFetchSignal(signal, timeoutMs) {
+    const timeoutSig = globalThis.AbortSignal?.timeout?.(timeoutMs);
+    if (signal && timeoutSig && typeof globalThis.AbortSignal?.any === "function") {
+      return globalThis.AbortSignal.any([signal, timeoutSig]);
+    }
+    return signal || timeoutSig;
+  }
+
   // Full audio features per track from Spotify's internal endpoint with caching, concurrency cap, and 429 backoff.
   let rateLimitUntil = 0;
-  async function audioFeatures(ids, progress) {
+  async function audioFeatures(ids, progress, signal) {
+    checkAborted(signal);
     const uniqueIds = [...new Set((ids || []).filter(Boolean))];
     const out = Object.create(null);
     try {
@@ -7736,6 +8003,7 @@ const WayfinderPlaylist = (() => {
         if (valid) out[id] = valid;
       }
     } catch { /* fetch without cache */ }
+    checkAborted(signal);
     const toFetch = uniqueIds.filter((id) => !out[id]);
     let done = uniqueIds.length - toFetch.length;
     progress?.(done, uniqueIds.length);
@@ -7746,18 +8014,20 @@ const WayfinderPlaylist = (() => {
     const one = async (id, maxAttempts = 4) => {
       let forceRefresh = false;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        checkAborted(signal);
         while (rateLimitUntil > Date.now()) {
           const cool = rateLimitUntil - Date.now();
           if (cool > 30000) return false;
-          await new Promise(r => setTimeout(r, cool));
+          await sleep(cool, signal);
         }
         try {
           const tok = await token(forceRefresh);
           forceRefresh = false;
+          checkAborted(signal);
           if (rateLimitUntil > Date.now()) continue;
           const res = await fetch(`https://spclient.wg.spotify.com/audio-attributes/v1/audio-features/${id}`, {
             headers: { Authorization: `Bearer ${tok}` },
-            signal: globalThis.AbortSignal?.timeout?.(12000),
+            signal: buildFetchSignal(signal, 12000),
           });
           if (res.status === 401) {
             forceRefresh = true;
@@ -7785,43 +8055,48 @@ const WayfinderPlaylist = (() => {
             unavailable.add(id);
             return false;
           }
-        } catch {
+        } catch (e) {
+          if (signal?.aborted || isAbortError(e)) throw abortError();
           /* network hiccup: retry */
         }
         if (attempt < maxAttempts - 1) {
-          await new Promise((r) => setTimeout(r, 400 * Math.pow(2, attempt) + Math.floor(Math.random() * 150)));
+          await sleep(400 * Math.pow(2, attempt) + Math.floor(Math.random() * 150), signal);
         }
       }
       return false;
     };
 
-    // 4-worker concurrent queue avoids 429 bursts while keeping spclient fast
-    const failedIds = [];
-    let nextIdx = 0;
-    const workers = Array.from({ length: Math.min(4, toFetch.length) }, async () => {
-      while (nextIdx < toFetch.length) {
-        const id = toFetch[nextIdx++];
-        if (!await one(id, 3)) {
-          if (unavailable.has(id)) failed++;
-          else failedIds.push(id);
+    try {
+      // 4-worker concurrent queue avoids 429 bursts while keeping spclient fast
+      const failedIds = [];
+      let nextIdx = 0;
+      const workers = Array.from({ length: Math.min(4, toFetch.length) }, async () => {
+        while (nextIdx < toFetch.length) {
+          checkAborted(signal);
+          const id = toFetch[nextIdx++];
+          if (!await one(id, 3)) {
+            if (unavailable.has(id)) failed++;
+            else failedIds.push(id);
+          }
+          if (!signal?.aborted) progress?.(++done, uniqueIds.length);
         }
-        progress?.(++done, uniqueIds.length);
-      }
-    });
-    await Promise.all(workers);
+      });
+      await Promise.all(workers);
 
-    // Retry only transient failures, never empty responses or permanent client errors.
-    if (failedIds.length > 0 && failedIds.length <= 25) {
-      await new Promise((r) => setTimeout(r, 1500));
-      for (const id of failedIds) {
-        if (!await one(id, 2)) failed++;
+      // Retry only transient failures, never empty responses or permanent client errors.
+      if (failedIds.length > 0 && failedIds.length <= 25) {
+        await sleep(1500, signal);
+        for (const id of failedIds) {
+          checkAborted(signal);
+          if (!await one(id, 2)) failed++;
+        }
+      } else {
+        failed += failedIds.length;
       }
-    } else {
-      failed += failedIds.length;
-    }
-
-    if (Object.keys(fresh).length) {
-      try { await cachePut(fresh); } catch { /* ignore storage quota errors */ }
+    } finally {
+      if (Object.keys(fresh).length) {
+        try { await cachePut(fresh); } catch { /* ignore storage quota errors */ }
+      }
     }
     return { features: out, failed, total: uniqueIds.length };
   }
@@ -7898,21 +8173,25 @@ const WayfinderPlaylist = (() => {
     );
   }
 
-  async function loadTracks(uri, progress) {
+  async function loadTracks(uri, progress, signal) {
+    checkAborted(signal);
     let contents;
     try {
       contents = await Platform.PlaylistAPI.getContents(uri, { offset: 0, limit: 10000, filter: "", ...playlists.audioOptions });
     } catch {
       contents = await Platform.PlaylistAPI.getContents(uri, { offset: 0, limit: 10000, filter: "", trackExtensions: [222] });
     }
+    checkAborted(signal);
     if (!Array.isArray(contents.items) || contents.items.length !== contents.totalLength)
       throw Error("could not load the entire playlist");
-    return describe(contents.items.filter(supported), progress);
+    return describe(contents.items.filter(supported), progress, signal);
   }
 
-  async function describe(items, progress) {
+  async function describe(items, progress, signal) {
+    checkAborted(signal);
     const ids = [...new Set(items.map((it) => it.uri.split(":")[2]))];
-    const { features: f, failed, total } = await audioFeatures(ids, progress);
+    const { features: f, failed, total } = await audioFeatures(ids, progress, signal);
+    checkAborted(signal);
     if (total >= 5 && failed / total > 0.3) {
       say(`warning: audio features unavailable for ${failed}/${total} tracks (using available metadata)`);
     }
@@ -8029,11 +8308,20 @@ const WayfinderPlaylist = (() => {
   });
 
   async function mix(uri, existing, opts = {}) {
-    WayfinderUI.progress(uri, "Reading playlist", "Checking tracks…");
-    const meta = existing ? await playlists.read(uri, true) : await Platform.PlaylistAPI.getMetadata(uri);
-    if (!meta || (existing && !Array.isArray(meta.items))) throw Error("could not read playlist");
-    const progress = (done, total) => WayfinderUI.progress(uri, "Analyzing tracks", `${meta.name} · ${done} / ${total}`, total ? (done / total) * 100 : null);
-    const tracks = existing ? await describe(meta.items.filter(supported), progress) : await loadTracks(uri, progress);
+    const ac = typeof AbortController === "function" ? new AbortController() : null;
+    const cancelOpts = ac ? { onCancel: () => ac.abort() } : undefined;
+    let meta, tracks;
+    try {
+      WayfinderUI.progress(uri, "Reading playlist", "Checking tracks…", null, cancelOpts);
+      meta = existing ? await playlists.read(uri, true) : await Platform.PlaylistAPI.getMetadata(uri);
+      checkAborted(ac?.signal);
+      if (!meta || (existing && !Array.isArray(meta.items))) throw Error("could not read playlist");
+      const progress = (done, total) => WayfinderUI.progress(uri, "Analyzing tracks", `${meta.name} · ${done} / ${total}`, total ? (done / total) * 100 : null, cancelOpts);
+      tracks = existing ? await describe(meta.items.filter(supported), progress, ac?.signal) : await loadTracks(uri, progress, ac?.signal);
+    } catch (e) {
+      if (isAbortError(e)) { WayfinderUI.clear(uri); say("Cancelled"); return; }
+      throw e;
+    }
     if (tracks.length < 3) return say("this playlist needs at least 3 tracks", true);
 
     const dna = Core.analyzePlaylist ? Core.analyzePlaylist(tracks) : null;
@@ -8160,11 +8448,19 @@ const WayfinderPlaylist = (() => {
     return null;
   }
 
-  const buildCrawlerAdapter = () => WayfinderCrawlerAdapter.create({ Spicetify, Core, Crawler: WayfinderCrawler, audioFeatures, getToken: token, log });
+  let sharedCrawlerAdapter = null;
+  const getCrawlerAdapter = () => {
+    if (!sharedCrawlerAdapter) {
+      sharedCrawlerAdapter = WayfinderCrawlerAdapter.create({
+        Spicetify, Core, Crawler: WayfinderCrawler, audioFeatures, getToken: token, creditsCache, log,
+      });
+    }
+    return sharedCrawlerAdapter;
+  };
 
   // Resolve artist tags only on demand. An untagged collaborator may still match.
   async function tagGenres(tracks, progress, cancelled) {
-    const adapter = buildCrawlerAdapter();
+    const adapter = getCrawlerAdapter();
     const tags = new Map();
     const ids = [...new Set(tracks.flatMap(t => t.artistIds)
       .filter(id => /^spotify:artist:[a-zA-Z0-9]+$/.test(id)))];
@@ -8187,11 +8483,20 @@ const WayfinderPlaylist = (() => {
   }
 
   async function filterPlaylist(uri) {
-    WayfinderUI.progress(uri, "Reading playlist", "Checking track metadata…");
-    const snapshot = await playlists.read(uri, true, { allowReadOnly: true });
-    const rows = snapshot.items.filter(t => supported(t) && !t.isLocal && !t.is_local);
-    const tracks = await describe(rows, (n, total) =>
-      WayfinderUI.progress(uri, "Analyzing tracks", n + " / " + total, total ? (n / total) * 100 : null));
+    const ac = typeof AbortController === "function" ? new AbortController() : null;
+    const cancelOpts = ac ? { onCancel: () => ac.abort() } : undefined;
+    let snapshot, rows, tracks;
+    try {
+      WayfinderUI.progress(uri, "Reading playlist", "Checking track metadata…", null, cancelOpts);
+      snapshot = await playlists.read(uri, true, { allowReadOnly: true });
+      checkAborted(ac?.signal);
+      rows = snapshot.items.filter(t => supported(t) && !t.isLocal && !t.is_local);
+      tracks = await describe(rows, (n, total) =>
+        WayfinderUI.progress(uri, "Analyzing tracks", n + " / " + total, total ? (n / total) * 100 : null, cancelOpts), ac?.signal);
+    } catch (e) {
+      if (isAbortError(e)) { WayfinderUI.clear(uri); say("Cancelled"); return; }
+      throw e;
+    }
     if (!tracks.length) throw Error("No supported tracks to filter");
     WayfinderUI.clear(uri);
     // Do not interpret a name used for mixer diversity as an artist ID.
@@ -8221,7 +8526,7 @@ const WayfinderPlaylist = (() => {
   }
 
   async function resolveSeedLabel(uri, type) {
-    const adapter = buildCrawlerAdapter();
+    const adapter = getCrawlerAdapter();
     try {
       if (type === "track") {
         const tr = await adapter.getTrack(uri);
@@ -8268,24 +8573,29 @@ const WayfinderPlaylist = (() => {
         merged.unshift({ type, uri, name: await resolveSeedLabel(uri, type) });
       }
     }
-    const cfg = await WayfinderUI.crawlerModal(merged, { onChange: saveTray, search: buildCrawlerAdapter().searchSeeds });
+    const adapter = getCrawlerAdapter();
+    const cfg = await WayfinderUI.crawlerModal(merged, { onChange: saveTray, search: adapter.searchSeeds });
     if (!cfg) return;
 
     saveTray(cfg.seeds);
     const jobKey = "crawler:" + Date.now();
-    const adapter = buildCrawlerAdapter();
     try {
       log("crawl start", { seeds: cfg.seeds, rounds: cfg.rounds, targetSize: cfg.targetSize, mode: cfg.mode, includeSeeds: cfg.includeSeeds });
-      const search = mode => WayfinderCrawler.crawl(cfg.seeds, adapter, {
-        rounds: cfg.rounds,
-        targetSize: cfg.targetSize,
-        mode,
-        includeSeeds: cfg.includeSeeds,
-        onProgress: p => {
-          const pct = p.totalRounds ? Math.min(95, Math.round((p.round / p.totalRounds) * 90)) : null;
-          WayfinderUI.progress(jobKey, `Finding tracks · Round ${p.round}/${p.totalRounds}`, `${p.phase} (${p.candidates} tracks · ${p.artistsExpanded ?? 0} artists)`, pct);
-        },
-      });
+      const search = mode => {
+        const ac = typeof AbortController === "function" ? new AbortController() : null;
+        const cancelOpts = ac ? { onCancel: () => ac.abort() } : undefined;
+        return WayfinderCrawler.crawl(cfg.seeds, adapter, {
+          rounds: cfg.rounds,
+          targetSize: cfg.targetSize,
+          mode,
+          includeSeeds: cfg.includeSeeds,
+          signal: ac?.signal,
+          onProgress: p => {
+            const pct = p.totalRounds ? Math.min(95, Math.round((p.round / p.totalRounds) * 90)) : null;
+            WayfinderUI.progress(jobKey, `Finding tracks · Round ${p.round}/${p.totalRounds}`, `${p.phase} (${p.candidates} tracks · ${p.artistsExpanded ?? 0} artists)`, pct, cancelOpts);
+          },
+        });
+      };
       let result = await search(cfg.mode);
       if (!result.tracks.length) {
         log("crawl empty", { stats: result.stats, diag: adapter.getDiagnostics?.() });
@@ -8358,6 +8668,7 @@ const WayfinderPlaylist = (() => {
       return { newUri, ...result, tracks: finalTracks };
     } catch (e) {
       WayfinderUI.clear(jobKey);
+      if (isAbortError(e)) { say("Search cancelled"); return; }
       log("crawl error", e?.message || e, adapter.getDiagnostics?.());
       say(e?.message || "crawler failed", true);
     }
@@ -8511,14 +8822,18 @@ const WayfinderPlaylist = (() => {
   async function loadHubMeta(uri) {
     if (!uri) return null;
     try {
-      return await playlists.read(uri, false, { allowReadOnly: true });
+      const m = await Platform.PlaylistAPI.getMetadata(uri);
+      if (!m) return null;
+      const isMix = m.formatListData?.attributes?.mix === "true";
+      const canEdit = typeof m.canEditItems === "boolean" ? m.canEditItems : (m.canAdd ?? m.isOwnedBySelf);
+      return {
+        name: m.name,
+        canEdit,
+        isMix,
+        customMix: m.isOwnedBySelf === true && isMix && m.formatListData?.attributes?.["mix-type"] !== "only-auto",
+      };
     } catch {
-      try {
-        const m = await Platform.PlaylistAPI.getMetadata(uri);
-        return m ? { name: m.name, canEdit: m.canAdd ?? m.isOwnedBySelf, isMix: false, customMix: false } : null;
-      } catch {
-        return null;
-      }
+      return null;
     }
   }
 
@@ -8558,9 +8873,11 @@ const WayfinderPlaylist = (() => {
       const dot = btn.querySelector(".wayfinder-bar-dot");
       if (dot) dot.style.display = playlists.canResume(uri) ? "" : "none";
     }
-    loadHubMeta(uri).then((meta) => {
-      if (activePlaylistUri() === uri) WayfinderUI.refreshHub?.(makeHubContext(uri, meta));
-    }).catch(() => {});
+    if (WayfinderUI.isHubOpen?.()) {
+      loadHubMeta(uri).then((meta) => {
+        if (activePlaylistUri() === uri && WayfinderUI.isHubOpen?.()) WayfinderUI.refreshHub?.(makeHubContext(uri, meta));
+      }).catch(() => {});
+    }
   }
 
   if (typeof MutationObserver === "function" && typeof document.querySelector === "function") {

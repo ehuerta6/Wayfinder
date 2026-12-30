@@ -11,8 +11,10 @@
   const say = (msg, isError = false) => Spicetify.showNotification(`Wayfinder: ${msg}`, isError);
   const log = (...a) => console.log("[Wayfinder]", ...a);
 
-  // --- Local Audio-Features Cache (IndexedDB with in-memory fallback) ---
+  // --- Local Audio-Features & Credits Cache (IndexedDB with in-memory fallback) ---
   const memCache = new Map();
+  const creditsMem = new Map();
+  const CREDITS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
   let dbPromise = null;
 
   function openCacheDB() {
@@ -20,10 +22,11 @@
     if (typeof indexedDB === "undefined") return Promise.resolve(null);
     dbPromise = new Promise((resolve) => {
       try {
-        const req = indexedDB.open("dj-mix-audio-cache", 1);
+        const req = indexedDB.open("dj-mix-audio-cache", 2);
         req.onupgradeneeded = () => {
           const db = req.result;
           if (!db.objectStoreNames.contains("features")) db.createObjectStore("features");
+          if (!db.objectStoreNames.contains("credits")) db.createObjectStore("credits");
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = req.onblocked = () => resolve(null);
@@ -83,6 +86,56 @@
     });
   }
 
+  const creditsCache = {
+    async get(id) {
+      if (!id) return null;
+      if (creditsMem.has(id)) {
+        const rec = creditsMem.get(id);
+        if (rec && Date.now() - rec.ts <= CREDITS_TTL_MS) return rec.credits;
+        creditsMem.delete(id);
+      }
+      const db = await openCacheDB();
+      if (!db || !db.objectStoreNames?.contains?.("credits")) return null;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction("credits", "readonly");
+          const req = tx.objectStore("credits").get(id);
+          req.onsuccess = () => {
+            const rec = req.result;
+            if (!rec || !Array.isArray(rec.credits) || !Number.isFinite(rec.ts)) { resolve(null); return; }
+            if (Date.now() - rec.ts > CREDITS_TTL_MS) {
+              try { db.transaction("credits", "readwrite").objectStore("credits").delete(id); } catch { /* ignore */ }
+              resolve(null);
+              return;
+            }
+            creditsMem.set(id, rec);
+            resolve(rec.credits);
+          };
+          req.onerror = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+    },
+    async put(id, credits) {
+      if (!id || !Array.isArray(credits)) return;
+      const rec = { ts: Date.now(), credits };
+      creditsMem.set(id, rec);
+      const db = await openCacheDB();
+      if (!db || !db.objectStoreNames?.contains?.("credits")) return;
+      await new Promise((resolve) => {
+        try {
+          const tx = db.transaction("credits", "readwrite");
+          tx.objectStore("credits").put(rec, id);
+          tx.oncomplete = () => resolve();
+          tx.onerror = tx.onabort = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+    },
+  };
+
   let tokenRefreshPromise = null;
   async function token(refresh = false) {
     if (refresh || !Platform.Session?.accessToken) {
@@ -130,9 +183,36 @@
     return result;
   }
 
+  function abortError(msg = "Cancelled") {
+    const e = Error(msg);
+    e.name = "AbortError";
+    return e;
+  }
+  const isAbortError = (e) => e?.name === "AbortError";
+  function checkAborted(signal) {
+    if (signal?.aborted) throw abortError();
+  }
+  function sleep(ms, signal) {
+    if (!signal) return new Promise((r) => setTimeout(r, ms));
+    if (signal.aborted) return Promise.reject(abortError());
+    return new Promise((resolve, reject) => {
+      const onAbort = () => { clearTimeout(t); reject(abortError()); };
+      const t = setTimeout(() => { signal.removeEventListener?.("abort", onAbort); resolve(); }, ms);
+      signal.addEventListener?.("abort", onAbort, { once: true });
+    });
+  }
+  function buildFetchSignal(signal, timeoutMs) {
+    const timeoutSig = globalThis.AbortSignal?.timeout?.(timeoutMs);
+    if (signal && timeoutSig && typeof globalThis.AbortSignal?.any === "function") {
+      return globalThis.AbortSignal.any([signal, timeoutSig]);
+    }
+    return signal || timeoutSig;
+  }
+
   // Full audio features per track from Spotify's internal endpoint with caching, concurrency cap, and 429 backoff.
   let rateLimitUntil = 0;
-  async function audioFeatures(ids, progress) {
+  async function audioFeatures(ids, progress, signal) {
+    checkAborted(signal);
     const uniqueIds = [...new Set((ids || []).filter(Boolean))];
     const out = Object.create(null);
     try {
@@ -142,6 +222,7 @@
         if (valid) out[id] = valid;
       }
     } catch { /* fetch without cache */ }
+    checkAborted(signal);
     const toFetch = uniqueIds.filter((id) => !out[id]);
     let done = uniqueIds.length - toFetch.length;
     progress?.(done, uniqueIds.length);
@@ -152,18 +233,20 @@
     const one = async (id, maxAttempts = 4) => {
       let forceRefresh = false;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        checkAborted(signal);
         while (rateLimitUntil > Date.now()) {
           const cool = rateLimitUntil - Date.now();
           if (cool > 30000) return false;
-          await new Promise(r => setTimeout(r, cool));
+          await sleep(cool, signal);
         }
         try {
           const tok = await token(forceRefresh);
           forceRefresh = false;
+          checkAborted(signal);
           if (rateLimitUntil > Date.now()) continue;
           const res = await fetch(`https://spclient.wg.spotify.com/audio-attributes/v1/audio-features/${id}`, {
             headers: { Authorization: `Bearer ${tok}` },
-            signal: globalThis.AbortSignal?.timeout?.(12000),
+            signal: buildFetchSignal(signal, 12000),
           });
           if (res.status === 401) {
             forceRefresh = true;
@@ -191,43 +274,48 @@
             unavailable.add(id);
             return false;
           }
-        } catch {
+        } catch (e) {
+          if (signal?.aborted || isAbortError(e)) throw abortError();
           /* network hiccup: retry */
         }
         if (attempt < maxAttempts - 1) {
-          await new Promise((r) => setTimeout(r, 400 * Math.pow(2, attempt) + Math.floor(Math.random() * 150)));
+          await sleep(400 * Math.pow(2, attempt) + Math.floor(Math.random() * 150), signal);
         }
       }
       return false;
     };
 
-    // 4-worker concurrent queue avoids 429 bursts while keeping spclient fast
-    const failedIds = [];
-    let nextIdx = 0;
-    const workers = Array.from({ length: Math.min(4, toFetch.length) }, async () => {
-      while (nextIdx < toFetch.length) {
-        const id = toFetch[nextIdx++];
-        if (!await one(id, 3)) {
-          if (unavailable.has(id)) failed++;
-          else failedIds.push(id);
+    try {
+      // 4-worker concurrent queue avoids 429 bursts while keeping spclient fast
+      const failedIds = [];
+      let nextIdx = 0;
+      const workers = Array.from({ length: Math.min(4, toFetch.length) }, async () => {
+        while (nextIdx < toFetch.length) {
+          checkAborted(signal);
+          const id = toFetch[nextIdx++];
+          if (!await one(id, 3)) {
+            if (unavailable.has(id)) failed++;
+            else failedIds.push(id);
+          }
+          if (!signal?.aborted) progress?.(++done, uniqueIds.length);
         }
-        progress?.(++done, uniqueIds.length);
-      }
-    });
-    await Promise.all(workers);
+      });
+      await Promise.all(workers);
 
-    // Retry only transient failures, never empty responses or permanent client errors.
-    if (failedIds.length > 0 && failedIds.length <= 25) {
-      await new Promise((r) => setTimeout(r, 1500));
-      for (const id of failedIds) {
-        if (!await one(id, 2)) failed++;
+      // Retry only transient failures, never empty responses or permanent client errors.
+      if (failedIds.length > 0 && failedIds.length <= 25) {
+        await sleep(1500, signal);
+        for (const id of failedIds) {
+          checkAborted(signal);
+          if (!await one(id, 2)) failed++;
+        }
+      } else {
+        failed += failedIds.length;
       }
-    } else {
-      failed += failedIds.length;
-    }
-
-    if (Object.keys(fresh).length) {
-      try { await cachePut(fresh); } catch { /* ignore storage quota errors */ }
+    } finally {
+      if (Object.keys(fresh).length) {
+        try { await cachePut(fresh); } catch { /* ignore storage quota errors */ }
+      }
     }
     return { features: out, failed, total: uniqueIds.length };
   }
@@ -304,21 +392,25 @@
     );
   }
 
-  async function loadTracks(uri, progress) {
+  async function loadTracks(uri, progress, signal) {
+    checkAborted(signal);
     let contents;
     try {
       contents = await Platform.PlaylistAPI.getContents(uri, { offset: 0, limit: 10000, filter: "", ...playlists.audioOptions });
     } catch {
       contents = await Platform.PlaylistAPI.getContents(uri, { offset: 0, limit: 10000, filter: "", trackExtensions: [222] });
     }
+    checkAborted(signal);
     if (!Array.isArray(contents.items) || contents.items.length !== contents.totalLength)
       throw Error("could not load the entire playlist");
-    return describe(contents.items.filter(supported), progress);
+    return describe(contents.items.filter(supported), progress, signal);
   }
 
-  async function describe(items, progress) {
+  async function describe(items, progress, signal) {
+    checkAborted(signal);
     const ids = [...new Set(items.map((it) => it.uri.split(":")[2]))];
-    const { features: f, failed, total } = await audioFeatures(ids, progress);
+    const { features: f, failed, total } = await audioFeatures(ids, progress, signal);
+    checkAborted(signal);
     if (total >= 5 && failed / total > 0.3) {
       say(`warning: audio features unavailable for ${failed}/${total} tracks (using available metadata)`);
     }
@@ -435,11 +527,20 @@
   });
 
   async function mix(uri, existing, opts = {}) {
-    WayfinderUI.progress(uri, "Reading playlist", "Checking tracks…");
-    const meta = existing ? await playlists.read(uri, true) : await Platform.PlaylistAPI.getMetadata(uri);
-    if (!meta || (existing && !Array.isArray(meta.items))) throw Error("could not read playlist");
-    const progress = (done, total) => WayfinderUI.progress(uri, "Analyzing tracks", `${meta.name} · ${done} / ${total}`, total ? (done / total) * 100 : null);
-    const tracks = existing ? await describe(meta.items.filter(supported), progress) : await loadTracks(uri, progress);
+    const ac = typeof AbortController === "function" ? new AbortController() : null;
+    const cancelOpts = ac ? { onCancel: () => ac.abort() } : undefined;
+    let meta, tracks;
+    try {
+      WayfinderUI.progress(uri, "Reading playlist", "Checking tracks…", null, cancelOpts);
+      meta = existing ? await playlists.read(uri, true) : await Platform.PlaylistAPI.getMetadata(uri);
+      checkAborted(ac?.signal);
+      if (!meta || (existing && !Array.isArray(meta.items))) throw Error("could not read playlist");
+      const progress = (done, total) => WayfinderUI.progress(uri, "Analyzing tracks", `${meta.name} · ${done} / ${total}`, total ? (done / total) * 100 : null, cancelOpts);
+      tracks = existing ? await describe(meta.items.filter(supported), progress, ac?.signal) : await loadTracks(uri, progress, ac?.signal);
+    } catch (e) {
+      if (isAbortError(e)) { WayfinderUI.clear(uri); say("Cancelled"); return; }
+      throw e;
+    }
     if (tracks.length < 3) return say("this playlist needs at least 3 tracks", true);
 
     const dna = Core.analyzePlaylist ? Core.analyzePlaylist(tracks) : null;
@@ -566,11 +667,19 @@
     return null;
   }
 
-  const buildCrawlerAdapter = () => WayfinderCrawlerAdapter.create({ Spicetify, Core, Crawler: WayfinderCrawler, audioFeatures, getToken: token, log });
+  let sharedCrawlerAdapter = null;
+  const getCrawlerAdapter = () => {
+    if (!sharedCrawlerAdapter) {
+      sharedCrawlerAdapter = WayfinderCrawlerAdapter.create({
+        Spicetify, Core, Crawler: WayfinderCrawler, audioFeatures, getToken: token, creditsCache, log,
+      });
+    }
+    return sharedCrawlerAdapter;
+  };
 
   // Resolve artist tags only on demand. An untagged collaborator may still match.
   async function tagGenres(tracks, progress, cancelled) {
-    const adapter = buildCrawlerAdapter();
+    const adapter = getCrawlerAdapter();
     const tags = new Map();
     const ids = [...new Set(tracks.flatMap(t => t.artistIds)
       .filter(id => /^spotify:artist:[a-zA-Z0-9]+$/.test(id)))];
@@ -593,11 +702,20 @@
   }
 
   async function filterPlaylist(uri) {
-    WayfinderUI.progress(uri, "Reading playlist", "Checking track metadata…");
-    const snapshot = await playlists.read(uri, true, { allowReadOnly: true });
-    const rows = snapshot.items.filter(t => supported(t) && !t.isLocal && !t.is_local);
-    const tracks = await describe(rows, (n, total) =>
-      WayfinderUI.progress(uri, "Analyzing tracks", n + " / " + total, total ? (n / total) * 100 : null));
+    const ac = typeof AbortController === "function" ? new AbortController() : null;
+    const cancelOpts = ac ? { onCancel: () => ac.abort() } : undefined;
+    let snapshot, rows, tracks;
+    try {
+      WayfinderUI.progress(uri, "Reading playlist", "Checking track metadata…", null, cancelOpts);
+      snapshot = await playlists.read(uri, true, { allowReadOnly: true });
+      checkAborted(ac?.signal);
+      rows = snapshot.items.filter(t => supported(t) && !t.isLocal && !t.is_local);
+      tracks = await describe(rows, (n, total) =>
+        WayfinderUI.progress(uri, "Analyzing tracks", n + " / " + total, total ? (n / total) * 100 : null, cancelOpts), ac?.signal);
+    } catch (e) {
+      if (isAbortError(e)) { WayfinderUI.clear(uri); say("Cancelled"); return; }
+      throw e;
+    }
     if (!tracks.length) throw Error("No supported tracks to filter");
     WayfinderUI.clear(uri);
     // Do not interpret a name used for mixer diversity as an artist ID.
@@ -627,7 +745,7 @@
   }
 
   async function resolveSeedLabel(uri, type) {
-    const adapter = buildCrawlerAdapter();
+    const adapter = getCrawlerAdapter();
     try {
       if (type === "track") {
         const tr = await adapter.getTrack(uri);
@@ -674,24 +792,29 @@
         merged.unshift({ type, uri, name: await resolveSeedLabel(uri, type) });
       }
     }
-    const cfg = await WayfinderUI.crawlerModal(merged, { onChange: saveTray, search: buildCrawlerAdapter().searchSeeds });
+    const adapter = getCrawlerAdapter();
+    const cfg = await WayfinderUI.crawlerModal(merged, { onChange: saveTray, search: adapter.searchSeeds });
     if (!cfg) return;
 
     saveTray(cfg.seeds);
     const jobKey = "crawler:" + Date.now();
-    const adapter = buildCrawlerAdapter();
     try {
       log("crawl start", { seeds: cfg.seeds, rounds: cfg.rounds, targetSize: cfg.targetSize, mode: cfg.mode, includeSeeds: cfg.includeSeeds });
-      const search = mode => WayfinderCrawler.crawl(cfg.seeds, adapter, {
-        rounds: cfg.rounds,
-        targetSize: cfg.targetSize,
-        mode,
-        includeSeeds: cfg.includeSeeds,
-        onProgress: p => {
-          const pct = p.totalRounds ? Math.min(95, Math.round((p.round / p.totalRounds) * 90)) : null;
-          WayfinderUI.progress(jobKey, `Finding tracks · Round ${p.round}/${p.totalRounds}`, `${p.phase} (${p.candidates} tracks · ${p.artistsExpanded ?? 0} artists)`, pct);
-        },
-      });
+      const search = mode => {
+        const ac = typeof AbortController === "function" ? new AbortController() : null;
+        const cancelOpts = ac ? { onCancel: () => ac.abort() } : undefined;
+        return WayfinderCrawler.crawl(cfg.seeds, adapter, {
+          rounds: cfg.rounds,
+          targetSize: cfg.targetSize,
+          mode,
+          includeSeeds: cfg.includeSeeds,
+          signal: ac?.signal,
+          onProgress: p => {
+            const pct = p.totalRounds ? Math.min(95, Math.round((p.round / p.totalRounds) * 90)) : null;
+            WayfinderUI.progress(jobKey, `Finding tracks · Round ${p.round}/${p.totalRounds}`, `${p.phase} (${p.candidates} tracks · ${p.artistsExpanded ?? 0} artists)`, pct, cancelOpts);
+          },
+        });
+      };
       let result = await search(cfg.mode);
       if (!result.tracks.length) {
         log("crawl empty", { stats: result.stats, diag: adapter.getDiagnostics?.() });
@@ -764,6 +887,7 @@
       return { newUri, ...result, tracks: finalTracks };
     } catch (e) {
       WayfinderUI.clear(jobKey);
+      if (isAbortError(e)) { say("Search cancelled"); return; }
       log("crawl error", e?.message || e, adapter.getDiagnostics?.());
       say(e?.message || "crawler failed", true);
     }
@@ -917,14 +1041,18 @@
   async function loadHubMeta(uri) {
     if (!uri) return null;
     try {
-      return await playlists.read(uri, false, { allowReadOnly: true });
+      const m = await Platform.PlaylistAPI.getMetadata(uri);
+      if (!m) return null;
+      const isMix = m.formatListData?.attributes?.mix === "true";
+      const canEdit = typeof m.canEditItems === "boolean" ? m.canEditItems : (m.canAdd ?? m.isOwnedBySelf);
+      return {
+        name: m.name,
+        canEdit,
+        isMix,
+        customMix: m.isOwnedBySelf === true && isMix && m.formatListData?.attributes?.["mix-type"] !== "only-auto",
+      };
     } catch {
-      try {
-        const m = await Platform.PlaylistAPI.getMetadata(uri);
-        return m ? { name: m.name, canEdit: m.canAdd ?? m.isOwnedBySelf, isMix: false, customMix: false } : null;
-      } catch {
-        return null;
-      }
+      return null;
     }
   }
 
@@ -964,9 +1092,11 @@
       const dot = btn.querySelector(".wayfinder-bar-dot");
       if (dot) dot.style.display = playlists.canResume(uri) ? "" : "none";
     }
-    loadHubMeta(uri).then((meta) => {
-      if (activePlaylistUri() === uri) WayfinderUI.refreshHub?.(makeHubContext(uri, meta));
-    }).catch(() => {});
+    if (WayfinderUI.isHubOpen?.()) {
+      loadHubMeta(uri).then((meta) => {
+        if (activePlaylistUri() === uri && WayfinderUI.isHubOpen?.()) WayfinderUI.refreshHub?.(makeHubContext(uri, meta));
+      }).catch(() => {});
+    }
   }
 
   if (typeof MutationObserver === "function" && typeof document.querySelector === "function") {

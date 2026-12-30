@@ -189,6 +189,9 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-progress-bar{height:4px;border-radius:999px;background:rgba(255,255,255,.14);overflow:hidden;margin-top:7px}
 .wayfinder-progress-fill{height:100%;width:0%;background:var(--wayfinder-aurora);border-radius:999px;transition:width .25s ease}
 .wayfinder-progress-fill.is-warn{background:#f5c56b}
+.wayfinder-progress-cancel{cursor:pointer;font:inherit;font-size:12px;font-weight:700;border-radius:999px;padding:6px 12px;border:1px solid var(--wayfinder-border);background:var(--wayfinder-elev);color:var(--wayfinder-text);flex:none}
+.wayfinder-progress-cancel:hover:not(:disabled){background:var(--wayfinder-hover)}
+.wayfinder-progress-cancel:disabled{opacity:.5;cursor:default}
 .wayfinder-banner{border-radius:12px;padding:13px 16px;pointer-events:auto;border-left:4px solid var(--wayfinder-accent);display:flex;flex-direction:column;gap:8px}
 .wayfinder-banner.is-warn{border-left-color:#f5c56b;background:linear-gradient(155deg,#2e2617,var(--wayfinder-bg) 36%,var(--wayfinder-bg))}
 .wayfinder-banner-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
@@ -284,7 +287,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     }
   }
 
-  function progress(uri, title, detail, pct = null) {
+  function progress(uri, title, detail, pct = null, opts = null) {
     if (!active.has(uri)) {
       const row = element("div", "", "wayfinder-progress");
       row.setAttribute("role", "status");
@@ -292,11 +295,14 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       const heading = element("strong"), sub = element("small");
       const bar = element("div", "", "wayfinder-progress-bar");
       const fill = element("div", "", "wayfinder-progress-fill");
+      const cancelBtn = element("button", "Cancel", "wayfinder-progress-cancel");
+      cancelBtn.type = "button";
+      cancelBtn.style.display = "none";
       bar.append(fill);
       body.append(heading, sub, bar);
-      row.append(element("i", "", "wayfinder-mark"), body);
+      row.append(element("i", "", "wayfinder-mark"), body, cancelBtn);
       stack.append(row);
-      active.set(uri, { row, heading, sub, bar, fill });
+      active.set(uri, { row, heading, sub, bar, fill, cancelBtn, onCancel: null });
       syncStackMount();
     }
     const entry = active.get(uri);
@@ -309,6 +315,20 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       entry.fill.className = "wayfinder-progress-fill" + (isPaused ? " is-warn" : "");
     } else {
       entry.bar.style.display = "none";
+    }
+    if (opts && "onCancel" in opts) {
+      const fn = typeof opts.onCancel === "function" ? opts.onCancel : null;
+      if (entry.onCancel !== fn) {
+        entry.onCancel = fn;
+        entry.cancelBtn.disabled = false;
+        entry.cancelBtn.textContent = "Cancel";
+      }
+      entry.cancelBtn.style.display = fn ? "" : "none";
+      entry.cancelBtn.onclick = fn ? () => {
+        entry.cancelBtn.disabled = true;
+        entry.cancelBtn.textContent = "Cancelling…";
+        fn();
+      } : null;
     }
   }
 
@@ -1005,7 +1025,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         chip.onclick = () => { seeds = seeds.filter(s => s.uri !== seed.uri); renderSeeds(true); };
         seedWrap.append(chip);
       }
-      if (!customName) nameInput.value = "DJ Crawl — " + (seeds[0]?.name || "Custom Mix");
+      if (!customName) nameInput.value = "Wayfinder — " + (seeds[0]?.name || "Custom Mix");
       renderResults();
     }
 
@@ -1048,7 +1068,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     const nameRow = element("label", "Playlist name");
     const nameInput = document.createElement("input");
     nameInput.type = "text";
-    nameInput.value = defaultName || `DJ Crawl — ${seeds[0]?.name || "Custom Mix"}`;
+    nameInput.value = defaultName || `Wayfinder — ${seeds[0]?.name || "Custom Mix"}`;
     nameInput.style.cssText = "background:var(--wayfinder-surface);color:var(--wayfinder-text);font:inherit;border:1px solid #696969;padding:8px 10px;border-radius:8px;width:58%;font-weight:400";
     nameInput.oninput = () => { customName = !!nameInput.value.trim(); };
     nameRow.append(nameInput);
@@ -1099,7 +1119,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         if (dialog.returnValue !== "crawl" || !seeds.length) return resolve(null);
         resolve({
           seeds,
-          name: nameInput.value.trim() || `DJ Crawl — ${seeds[0]?.name || "Custom Mix"}`,
+          name: nameInput.value.trim() || `Wayfinder — ${seeds[0]?.name || "Custom Mix"}`,
           rounds: Number(roundsCtl.sel.value),
           targetSize: selectedSize,
           mode: selectedMode,
@@ -1554,6 +1574,6 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 
   return {
     confirm, filterModal, crawlerModal, progress, clear, banner, clearBanner,
-    toggleHub, closeHub, refreshHub, tune, scanStatus,
+    toggleHub, closeHub, refreshHub, isHubOpen: () => !!hubEl, tune, scanStatus,
   };
 })();
