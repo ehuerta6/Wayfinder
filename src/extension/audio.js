@@ -1,35 +1,29 @@
-// Spotify token refresh, audio-features fetching with AbortSignal, and v2 metadata parsers.
 export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheGet, cachePut, say }) {
   let tokenRefreshPromise = null;
   async function token(refresh = false) {
     if (refresh || !Platform.Session?.accessToken) {
       if (!tokenRefreshPromise) {
-        tokenRefreshPromise = Spicetify.CosmosAsync.get("sp://auth/v2/token")
-          .then((res) => {
-            if (res?.accessToken) Platform.Session.accessToken = res.accessToken;
-            return Platform.Session?.accessToken || "";
-          })
-          .finally(() => { tokenRefreshPromise = null; });
+        tokenRefreshPromise = Spicetify.CosmosAsync.get("sp://auth/v2/token").then((res) => {
+          if (res?.accessToken) Platform.Session.accessToken = res.accessToken;
+          return Platform.Session?.accessToken || "";
+        }).finally(() => {
+          tokenRefreshPromise = null;
+        });
       }
       return tokenRefreshPromise;
     }
     return Platform.Session.accessToken;
   }
-
   function parseRetryAfterMs(hdr) {
     if (!hdr) return 0;
     const sec = Number(hdr);
-    if (Number.isFinite(sec) && sec >= 0) return sec * 1000;
+    if (Number.isFinite(sec) && sec >= 0) return sec * 1e3;
     const ts = Date.parse(hdr);
     if (Number.isFinite(ts)) return Math.max(0, ts - Date.now());
     return 0;
   }
-
-  // Validate old cache entries as well as network responses. Some clients
-  // return HTTP 200 with an empty object or an error envelope.
   function validatedAudio(data, id) {
-    if (!data || typeof data !== "object" || Array.isArray(data) || data.error ||
-        (data.id && data.id !== id) || (data.uri && data.uri !== "spotify:track:" + id)) return null;
+    if (!data || typeof data !== "object" || Array.isArray(data) || data.error || data.id && data.id !== id || data.uri && data.uri !== "spotify:track:" + id) return null;
     const result = {};
     for (const field of ["energy", "danceability", "valence", "acousticness", "instrumentalness", "speechiness", "liveness"]) {
       const v = data[field];
@@ -46,7 +40,6 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
     if (Number.isFinite(data.duration_ms) && data.duration_ms > 0) result.duration_ms = data.duration_ms;
     return result;
   }
-
   function abortError(msg = "Cancelled") {
     const e = Error(msg);
     e.name = "AbortError";
@@ -60,8 +53,14 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
     if (!signal) return new Promise((r) => setTimeout(r, ms));
     if (signal.aborted) return Promise.reject(abortError());
     return new Promise((resolve, reject) => {
-      const onAbort = () => { clearTimeout(t); reject(abortError()); };
-      const t = setTimeout(() => { signal.removeEventListener?.("abort", onAbort); resolve(undefined); }, ms);
+      const onAbort = () => {
+        clearTimeout(t);
+        reject(abortError());
+      };
+      const t = setTimeout(() => {
+        signal.removeEventListener?.("abort", onAbort);
+        resolve(void 0);
+      }, ms);
       signal.addEventListener?.("abort", onAbort, { once: true });
     });
   }
@@ -72,35 +71,33 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
     }
     return signal || timeoutSig;
   }
-
-  // Full audio features per track from Spotify's internal endpoint with caching, concurrency cap, and 429 backoff.
   let rateLimitUntil = 0;
   async function audioFeatures(ids, progress, signal) {
     checkAborted(signal);
     const uniqueIds = [...new Set((ids || []).filter(Boolean))];
-    const out = Object.create(null);
+    const out =  Object.create(null);
     try {
       const cached = await cacheGet(uniqueIds);
       for (const id of uniqueIds) {
         const valid = validatedAudio(cached[id], id);
         if (valid) out[id] = valid;
       }
-    } catch { /* fetch without cache */ }
+    } catch {
+    }
     checkAborted(signal);
     const toFetch = uniqueIds.filter((id) => !out[id]);
     let done = uniqueIds.length - toFetch.length;
     progress?.(done, uniqueIds.length);
-    const fresh = Object.create(null);
+    const fresh =  Object.create(null);
     let failed = 0;
-    const unavailable = new Set();
-
+    const unavailable =  new Set();
     const one = async (id, maxAttempts = 4) => {
       let forceRefresh = false;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         checkAborted(signal);
         while (rateLimitUntil > Date.now()) {
           const cool = rateLimitUntil - Date.now();
-          if (cool > 30000) return false;
+          if (cool > 3e4) return false;
           await sleep(cool, signal);
         }
         try {
@@ -110,7 +107,7 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
           if (rateLimitUntil > Date.now()) continue;
           const res = await fetch(`https://spclient.wg.spotify.com/audio-attributes/v1/audio-features/${id}`, {
             headers: { Authorization: `Bearer ${tok}` },
-            signal: buildFetchSignal(signal, 12000),
+            signal: buildFetchSignal(signal, 12e3)
           });
           if (res.status === 401) {
             forceRefresh = true;
@@ -121,7 +118,7 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
             const jitter = Math.floor(Math.random() * 250);
             const waitMs = Math.max(retryMs, 600 * Math.pow(2, attempt) + jitter);
             rateLimitUntil = Math.max(rateLimitUntil, Date.now() + waitMs);
-            if (waitMs > 30000) return false;
+            if (waitMs > 3e4) return false;
             continue;
           }
           if (res.ok) {
@@ -140,7 +137,6 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
           }
         } catch (e) {
           if (signal?.aborted || isAbortError(e)) throw abortError();
-          /* network hiccup: retry */
         }
         if (attempt < maxAttempts - 1) {
           await sleep(400 * Math.pow(2, attempt) + Math.floor(Math.random() * 150), signal);
@@ -148,9 +144,7 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
       }
       return false;
     };
-
     try {
-      // 4-worker concurrent queue avoids 429 bursts while keeping spclient fast
       const failedIds = [];
       let nextIdx = 0;
       const workers = Array.from({ length: Math.min(4, toFetch.length) }, async () => {
@@ -165,8 +159,6 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
         }
       });
       await Promise.all(workers);
-
-      // Retry only transient failures, never empty responses or permanent client errors.
       if (failedIds.length > 0 && failedIds.length <= 25) {
         await sleep(1500, signal);
         for (const id of failedIds) {
@@ -178,21 +170,21 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
       }
     } finally {
       if (Object.keys(fresh).length) {
-        try { await cachePut(fresh); } catch { /* ignore storage quota errors */ }
+        try {
+          await cachePut(fresh);
+        } catch {
+        }
       }
     }
     return { features: out, failed, total: uniqueIds.length };
   }
-
   const supported = (it) => it?.type === "track" && /^spotify:track:[a-zA-Z0-9]+$/.test(it.uri);
-
   function parseYear(it) {
     const iso = it.release?.isoString || it.album?.releaseDate?.isoString;
     if (!iso) return null;
     const y = Number(iso.slice(0, 4));
     return Number.isFinite(y) && y > 1900 && y < 2100 ? y : null;
   }
-
   function parseMixable(it) {
     const m = it.mixability ?? it.playlistAudioAttributes?.mixability ?? it.audioAttributes?.mixability;
     if (m == null) return null;
@@ -203,37 +195,32 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
     }
     return null;
   }
-
   function parseVocalActivity(it) {
     if (!it || typeof it !== "object") return null;
-    const src = it.vocalActivity != null || it.vocal_activity != null
-      ? it
-      : (it.playlistAudioAttributes || it.audioAttributes || it);
+    const src = it.vocalActivity != null || it.vocal_activity != null ? it : it.playlistAudioAttributes || it.audioAttributes || it;
     const v = src.vocalActivity ?? src.vocal_activity;
     if (v == null) return null;
-    const finite = (x) => (typeof x === "number" && Number.isFinite(x) ? x : null);
+    const finite = (x) => typeof x === "number" && Number.isFinite(x) ? x : null;
     if (typeof v === "number") return finite(v);
     if (typeof v === "object") {
       return finite(v.ratio) ?? finite(v.score) ?? finite(v.activity);
     }
     return null;
   }
-
   function parseCuepoints(it, durationMs = null) {
     const c = it?.cuepoints || it?.cuePoints || it?.playlistAudioAttributes?.cuepoints || it?.audioAttributes?.cuepoints;
     if (!c || typeof c !== "object") return { cueFadeIn: null, cueFadeOut: null };
     const rawIn = c.best_fade_in ?? c.bestFadeIn ?? c.fadeIn ?? c.fade_in;
     const rawOut = c.best_fade_out ?? c.bestFadeOut ?? c.fadeOut ?? c.fade_out;
-    const validRaw = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+    const validRaw = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
     const vIn = validRaw(rawIn), vOut = validRaw(rawOut);
     if (vIn == null && vOut == null) return { cueFadeIn: null, cueFadeOut: null };
-
-    const durSec = typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs > 0 ? durationMs / 1000 : null;
+    const durSec = typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs > 0 ? durationMs / 1e3 : null;
     const maxRaw = Math.max(vIn ?? 0, vOut ?? 0);
-    const isMs = durSec != null ? maxRaw > durSec * 1.1 : maxRaw > 1000;
+    const isMs = durSec != null ? maxRaw > durSec * 1.1 : maxRaw > 1e3;
     const norm = (v) => {
       if (v == null) return null;
-      const s = isMs ? v / 1000 : v;
+      const s = isMs ? v / 1e3 : v;
       if (durSec != null && s > durSec * 1.05) return null;
       return s;
     };
@@ -244,32 +231,28 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
     }
     return { cueFadeIn, cueFadeOut };
   }
-
   function parseBpmV2(it) {
     const raw = it.bpm ?? it.playlistAudioAttributes?.bpm ?? it.audioAttributes?.bpm;
     return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : null;
   }
-
   function parseCamelotV2(it) {
     return Core.parseCamelot(
       it.key?.camelotKey ?? it.playlistAudioAttributes?.key?.camelotKey ?? it.audioAttributes?.key?.camelotKey ?? it.camelotKey
     );
   }
-
   async function loadTracks(uri, progress, signal) {
     checkAborted(signal);
     let contents;
     try {
-      contents = await Platform.PlaylistAPI.getContents(uri, { offset: 0, limit: 10000, filter: "", ...playlists.audioOptions });
+      contents = await Platform.PlaylistAPI.getContents(uri, { offset: 0, limit: 1e4, filter: "", ...playlists.audioOptions });
     } catch {
-      contents = await Platform.PlaylistAPI.getContents(uri, { offset: 0, limit: 10000, filter: "", trackExtensions: [222] });
+      contents = await Platform.PlaylistAPI.getContents(uri, { offset: 0, limit: 1e4, filter: "", trackExtensions: [222] });
     }
     checkAborted(signal);
     if (!Array.isArray(contents.items) || contents.items.length !== contents.totalLength)
       throw Error("could not load the entire playlist");
     return describe(contents.items.filter(supported), progress, signal);
   }
-
   async function describe(items, progress, signal) {
     checkAborted(signal);
     const ids = [...new Set(items.map((it) => it.uri.split(":")[2]))];
@@ -280,9 +263,12 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
     }
     const v2Keys = ids.map((id) => "v2:" + id);
     let v2Cached = {};
-    try { v2Cached = await cacheGet(v2Keys); } catch { v2Cached = {}; }
+    try {
+      v2Cached = await cacheGet(v2Keys);
+    } catch {
+      v2Cached = {};
+    }
     const v2Fresh = {};
-
     const described = items.map((it) => {
       const tid = it.uri.split(":")[2];
       const a = f[tid] || {};
@@ -295,9 +281,7 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
       const rawCues = parseCuepoints(it, durationMs);
       const rawVocal = parseVocalActivity(it);
       const rawMixable = parseMixable(it);
-
-      if (rawCamV2 || rawBpmV2 != null || rawCues.cueFadeIn != null || rawCues.cueFadeOut != null ||
-          rawVocal != null || rawMixable != null || rawYear != null || rawDurationMs != null) {
+      if (rawCamV2 || rawBpmV2 != null || rawCues.cueFadeIn != null || rawCues.cueFadeOut != null || rawVocal != null || rawMixable != null || rawYear != null || rawDurationMs != null) {
         const merged = {
           camelotKey: rawCamV2 ? Core.camStr(rawCamV2) : prevV2.camelotKey ?? null,
           bpm: rawBpmV2 ?? prevV2.bpm ?? null,
@@ -306,12 +290,11 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
           vocalActivity: rawVocal ?? prevV2.vocalActivity ?? null,
           mixable: rawMixable ?? prevV2.mixable ?? null,
           year: rawYear ?? prevV2.year ?? null,
-          durationMs: rawDurationMs ?? prevV2.durationMs ?? null,
+          durationMs: rawDurationMs ?? prevV2.durationMs ?? null
         };
         v2Fresh["v2:" + tid] = merged;
         v2Cached["v2:" + tid] = merged;
       }
-
       const effV2 = v2Cached["v2:" + tid] || {};
       const camV2 = rawCamV2 || Core.parseCamelot(effV2.camelotKey);
       const camV1 = camV2 ? null : Core.camelot(a.key, a.mode);
@@ -339,15 +322,17 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
         mixable: rawMixable ?? effV2.mixable ?? null,
         vocalActivity: rawVocal ?? effV2.vocalActivity ?? null,
         cueFadeIn: rawCues.cueFadeIn ?? effV2.cueFadeIn ?? null,
-        cueFadeOut: rawCues.cueFadeOut ?? effV2.cueFadeOut ?? null,
+        cueFadeOut: rawCues.cueFadeOut ?? effV2.cueFadeOut ?? null
       };
     });
     if (Object.keys(v2Fresh).length) {
-      try { await cachePut(v2Fresh); } catch { /* ignore storage quota errors */ }
+      try {
+        await cachePut(v2Fresh);
+      } catch {
+      }
     }
     return described;
   }
-
   return {
     token,
     abortError,
@@ -357,6 +342,6 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
     audioFeatures,
     supported,
     loadTracks,
-    describe,
+    describe
   };
 }

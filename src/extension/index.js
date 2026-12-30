@@ -1,11 +1,7 @@
-// Wayfinder for Spicetify: "Wayfinder" in a playlist's context menu.
-// Reads key, BPM, Mix extensions and full audio features from Spotify, caches them locally,
-// orders tracks like a DJ set and either creates a copy or moves existing entries after confirmation.
 import { createCache } from "./cache.js";
 import { createAudioClient } from "./audio.js";
 import { createHubController } from "./hub.js";
 import { createOrderRunner } from "./order-worker.js";
-
 export async function initExtension({
   WayfinderCore,
   WayfinderCrawler,
@@ -13,7 +9,7 @@ export async function initExtension({
   WayfinderTransitions,
   WayfinderFilter,
   WayfinderUI,
-  WayfinderPlaylist,
+  WayfinderPlaylist
 }) {
   while (!window.Spicetify?.Platform?.PlaylistAPI || !Spicetify.ContextMenu || !Spicetify.showNotification || !Spicetify.URI) {
     await new Promise((r) => setTimeout(r, 300));
@@ -24,7 +20,6 @@ export async function initExtension({
   const say = (msg, isError = false) => Spicetify.showNotification(`Wayfinder: ${msg}`, isError);
   const log = (...a) => console.log("[Wayfinder]", ...a);
   const { runOrder } = createOrderRunner(Core);
-
   const { cacheGet, cachePut, creditsCache } = createCache();
   const {
     token,
@@ -33,17 +28,15 @@ export async function initExtension({
     audioFeatures,
     supported,
     loadTracks,
-    describe,
+    describe
   } = createAudioClient({ Platform, Spicetify, Core, playlists, cacheGet, cachePut, say });
-
   function matchesCopy(items, uris) {
     return items.length === uris.length && items.every((item, i) => item.uri === uris[i]);
   }
-
   async function createPlaylist(sources, name, uris) {
     if (!uris.length) throw Error("No tracks to copy");
     const uri = await Platform.RootlistAPI.createPlaylist(name, { before: "start" });
-    if (!uri || !URI.isPlaylistV1OrV2(uri) || sources.some(source => source.split(":").pop() === uri.split(":").pop()))
+    if (!uri || !URI.isPlaylistV1OrV2(uri) || sources.some((source) => source.split(":").pop() === uri.split(":").pop()))
       throw Error("could not verify the new playlist");
     await new Promise((r) => setTimeout(r, 800));
     try {
@@ -54,54 +47,63 @@ export async function initExtension({
     } catch (e) {
       throw Error(`copy created but may be incomplete. ${e.message}`);
     }
-    for (const delay of [250, 500, 900, 1400, 2000]) {
-      await new Promise(resolve => setTimeout(resolve, delay));
+    for (const delay of [250, 500, 900, 1400, 2e3]) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
       try {
         if (matchesCopy((await playlists.read(uri)).items, uris)) return uri;
-      } catch (error) { log("Waiting for copy", error.message); }
+      } catch (error) {
+        log("Waiting for copy", error.message);
+      }
     }
     throw Error("Copy created, but Spotify did not confirm every track in order. Check Custom order.");
   }
-
   function validateOrder(tracks, order) {
-    if (!Array.isArray(order) || order.length !== tracks.length || new Set(order).size !== tracks.length ||
-        order.some((i) => !Number.isInteger(i) || i < 0 || i >= tracks.length))
+    if (!Array.isArray(order) || order.length !== tracks.length || new Set(order).size !== tracks.length || order.some((i) => !Number.isInteger(i) || i < 0 || i >= tracks.length))
       throw Error("could not order every track");
   }
-
-  const mixSnapshots = new Map();
+  const mixSnapshots =  new Map();
   const trackDigest = (t) => ({
-    uri: t.uri, bpm: t.bpm, cam: Core.camStr(t.cam), ks: t.keySource,
-    e: t.energy, d: t.danceability, v: t.valence, ac: t.acousticness,
-    in: t.instrumentalness, sp: t.speechiness, ld: t.loudness,
-    yr: t.year, dur: t.durationMs, cIn: t.cueFadeIn, cOut: t.cueFadeOut,
-    voc: t.vocalActivity, mix: t.mixable,
+    uri: t.uri,
+    bpm: t.bpm,
+    cam: Core.camStr(t.cam),
+    ks: t.keySource,
+    e: t.energy,
+    d: t.danceability,
+    v: t.valence,
+    ac: t.acousticness,
+    in: t.instrumentalness,
+    sp: t.speechiness,
+    ld: t.loudness,
+    yr: t.year,
+    dur: t.durationMs,
+    cIn: t.cueFadeIn,
+    cOut: t.cueFadeOut,
+    voc: t.vocalActivity,
+    mix: t.mixable
   });
-
   async function mix(uri, existing, opts = {}) {
     const ac = typeof AbortController === "function" ? new AbortController() : null;
-    const cancelOpts = ac ? { onCancel: () => ac.abort() } : undefined;
+    const cancelOpts = ac ? { onCancel: () => ac.abort() } : void 0;
     let meta, tracks;
     try {
       WayfinderUI.progress(uri, "Reading playlist", "Checking tracks…", null, cancelOpts);
       meta = existing ? await playlists.read(uri, true) : await Platform.PlaylistAPI.getMetadata(uri);
       checkAborted(ac?.signal);
-      if (!meta || (existing && !Array.isArray(meta.items))) throw Error("could not read playlist");
-      const progress = (done, total) => WayfinderUI.progress(uri, "Analyzing tracks", `${meta.name} · ${done} / ${total}`, total ? (done / total) * 100 : null, cancelOpts);
+      if (!meta || existing && !Array.isArray(meta.items)) throw Error("could not read playlist");
+      const progress = (done, total) => WayfinderUI.progress(uri, "Analyzing tracks", `${meta.name} · ${done} / ${total}`, total ? done / total * 100 : null, cancelOpts);
       tracks = existing ? await describe(meta.items.filter(supported), progress, ac?.signal) : await loadTracks(uri, progress, ac?.signal);
     } catch (e) {
-      if (isAbortError(e)) { WayfinderUI.clear(uri); say("Cancelled"); return; }
+      if (isAbortError(e)) {
+        WayfinderUI.clear(uri);
+        say("Cancelled");
+        return;
+      }
       throw e;
     }
     if (tracks.length < 3) return say("this playlist needs at least 3 tracks", true);
-
     const dna = Core.analyzePlaylist ? Core.analyzePlaylist(tracks) : null;
-    const defaultGroupByVibe = typeof opts.groupByVibe === "boolean"
-      ? opts.groupByVibe
-      : !!(dna && (dna.effectiveVibes >= 2.0 || dna.mixProfile === "open_format"));
+    const defaultGroupByVibe = typeof opts.groupByVibe === "boolean" ? opts.groupByVibe : !!(dna && (dna.effectiveVibes >= 2 || dna.mixProfile === "open_format"));
     const before = Core.check(tracks, tracks.map((_, i) => i), { dna });
-
-    // Diagnostic check: if this playlist was just created/mixed by Wayfinder, verify Before === previous After
     const prevSnap = mixSnapshots.get(uri.split(":").pop());
     if (prevSnap && prevSnap.fluidityScore !== before.fluidityScore) {
       const orderDiffIdx = tracks.findIndex((t, i) => t.uri !== prevSnap.digests[i]?.uri);
@@ -120,28 +122,29 @@ export async function initExtension({
         curProfile: dna?.mixProfile,
         lenDiff: [prevSnap.digests.length, tracks.length],
         orderDiffIdx,
-        fieldDiffs,
+        fieldDiffs
       });
     }
-
-    // In-place mixes leave episodes and local files in their existing slots.
     const slots = existing ? meta.items.flatMap((item, i) => supported(item) ? [i + 1] : []) : null;
-    async function calculate(preset, groupByVibe = defaultGroupByVibe) {
-      const order = await runOrder(tracks, { ...opts, preset, groupByVibe, dna });
-      validateOrder(tracks, order);
-      const cues = Core.analyzeTransitions(tracks, order).flatMap(cue => {
+    async function calculate(preset2, groupByVibe = defaultGroupByVibe) {
+      const order2 = await runOrder(tracks, { ...opts, preset: preset2, groupByVibe, dna });
+      validateOrder(tracks, order2);
+      const cues2 = Core.analyzeTransitions(tracks, order2).flatMap((cue) => {
         const i = cue.index;
         if (slots && slots[i] !== slots[i - 1] + 1) return [];
         return [{ ...cue, index: slots ? slots[i - 1] : i }];
       });
-      return { preset, groupByVibe, order, before: preset === "auto" ? before : Core.check(tracks, tracks.map((_, i) => i), { dna, preset }), report: Core.check(tracks, order, { dna, preset }), opening: order.slice(0, 3).map((i, j) => ({...tracks[i], position: slots?.[j] ?? j + 1})), cues };
+      return { preset: preset2, groupByVibe, order: order2, before: preset2 === "auto" ? before : Core.check(tracks, tracks.map((_, i) => i), { dna, preset: preset2 }), report: Core.check(tracks, order2, { dna, preset: preset2 }), opening: order2.slice(0, 3).map((i, j) => ({ ...tracks[i], position: slots?.[j] ?? j + 1 })), cues: cues2 };
     }
-
     WayfinderUI.progress(uri, "Finding the best order", `${meta.name} · ${tracks.length} tracks`);
     const first = await calculate(Core.ARC_PRESETS.includes(opts.preset) ? opts.preset : "auto", defaultGroupByVibe);
     WayfinderUI.clear(uri);
-    const review = await WayfinderUI.confirm(meta.name, existing ? "Mix existing playlist" : "Create mixed copy",
-      tracks.length, { first, before, calculate, existing, dna });
+    const review = await WayfinderUI.confirm(
+      meta.name,
+      existing ? "Mix existing playlist" : "Create mixed copy",
+      tracks.length,
+      { first, before, calculate, existing, dna }
+    );
     if (!review) return;
     const { order, report, preset, cues } = review;
     let newUri;
@@ -152,7 +155,7 @@ export async function initExtension({
       mixSnapshots.set(uri.split(":").pop(), {
         fluidityScore: report.fluidityScore,
         profile: dna?.mixProfile,
-        digests: order.map((i) => trackDigest(tracks[i])),
+        digests: order.map((i) => trackDigest(tracks[i]))
       });
     } else {
       WayfinderUI.progress(uri, "Creating mixed copy", meta.name);
@@ -160,7 +163,7 @@ export async function initExtension({
       mixSnapshots.set(newUri.split(":").pop(), {
         fluidityScore: report.fluidityScore,
         profile: dna?.mixProfile,
-        digests: order.map((i) => trackDigest(tracks[i])),
+        digests: order.map((i) => trackDigest(tracks[i]))
       });
       Platform.History.push(URI.fromString(newUri).toURLPath(true));
     }
@@ -177,65 +180,81 @@ export async function initExtension({
       bpmCount: tracks.filter((t) => t.bpm != null).length,
       cueCount: tracks.filter((t) => t.cueFadeIn != null || t.cueFadeOut != null).length,
       ...report,
-      manualCues: (cues || []).filter((c) => c.manual).length,
+      manualCues: (cues || []).filter((c) => c.manual).length
     });
-    const summaryText = `${tracks.length} tracks · ${report.fluidityScore == null ? "limited data" : "fluidity " + report.fluidityScore + "/100"}`;
-    say(`${existing ? "Playlist order verified" : "Mixed copy created"} · ${summaryText}`);
+    let tunedCount = 0;
+    let tuneSkipped = false;
+    if (existing && meta.customMix && hasMixingApi()) {
+      try {
+        tunedCount = await tuneTransitions(uri, { autoApply: true, audioTracks: tracks }) || 0;
+      } catch (tuneErr) {
+        tuneSkipped = true;
+        log("auto-tune skipped", tuneErr?.message || tuneErr);
+      }
+    }
+    const tuneSuffix = tunedCount > 0 ? ` · ${tunedCount} transition${tunedCount === 1 ? "" : "s"} tuned` : "";
+    const summaryText = `${tracks.length} tracks · ${report.fluidityScore == null ? "limited data" : "fluidity " + report.fluidityScore + "/100"}${tuneSuffix}`;
+    say(`${existing ? (tunedCount > 0 ? "Mix complete" : "Playlist order verified") : "Mixed copy created"} · ${summaryText}`);
     const targetUri = existing ? uri : newUri;
     const bannerActions = [];
     if (existing) {
       bannerActions.push({ label: "Undo", onClick: () => playlists.run(uri, () => playlists.restore(uri)) });
     }
     if (existing && meta.customMix) {
-      bannerActions.push({ label: "Tune transitions", primary: true, onClick: () => playlists.run(uri, () => tuneTransitions(uri)) });
+      bannerActions.push({ label: tunedCount > 0 ? "Review transitions" : "Tune transitions", primary: !tunedCount || tuneSkipped, onClick: () => playlists.run(uri, () => tuneTransitions(uri)) });
     }
     if (targetUri && bannerActions.length) {
       WayfinderUI.banner?.(targetUri, {
         tone: "ok",
-        title: existing ? "Playlist order verified" : "Mixed copy created",
+        title: existing ? (tunedCount > 0 ? "Mix complete" : "Playlist order verified") : "Mixed copy created",
         detail: `${meta.name} · ${summaryText}`,
-        actions: bannerActions,
+        actions: bannerActions
       });
     }
     syncBarAndHub();
     refreshOpenHub();
     return { newUri, order, tracks, preset, cues, dna, ...report };
   }
-
   const start = (uri, existing = false, opts = {}) => playlists.run(uri, () => mix(uri, existing, opts));
-
-  // --- Multi-Round Seed Crawler Integration ---
   const TRAY_KEY = "dj-mix-seed-tray";
   function loadTray() {
-    try { return JSON.parse(sessionStorage.getItem(TRAY_KEY) || "[]"); } catch { return []; }
+    try {
+      return JSON.parse(sessionStorage.getItem(TRAY_KEY) || "[]");
+    } catch {
+      return [];
+    }
   }
   function saveTray(list) {
-    try { sessionStorage.setItem(TRAY_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+    try {
+      sessionStorage.setItem(TRAY_KEY, JSON.stringify(list));
+    } catch {
+    }
   }
-
   function seedTypeFromUri(uri) {
     if (URI.isTrack(uri)) return "track";
     if (URI.isArtist(uri)) return "artist";
     if (URI.isPlaylistV1OrV2(uri)) return "playlist";
     return null;
   }
-
   let sharedCrawlerAdapter = null;
   const getCrawlerAdapter = () => {
     if (!sharedCrawlerAdapter) {
       sharedCrawlerAdapter = WayfinderCrawlerAdapter.create({
-        Spicetify, Core, Crawler: WayfinderCrawler, audioFeatures, getToken: token, creditsCache, log,
+        Spicetify,
+        Core,
+        Crawler: WayfinderCrawler,
+        audioFeatures,
+        getToken: token,
+        creditsCache,
+        log
       });
     }
     return sharedCrawlerAdapter;
   };
-
-  // Resolve artist tags only on demand. An untagged collaborator may still match.
   async function tagGenres(tracks, progress, cancelled) {
     const adapter = getCrawlerAdapter();
-    const tags = new Map();
-    const ids = [...new Set(tracks.flatMap(t => t.artistIds)
-      .filter(id => /^spotify:artist:[a-zA-Z0-9]+$/.test(id)))];
+    const tags =  new Map();
+    const ids = [...new Set(tracks.flatMap((t) => t.artistIds).filter((id) => /^spotify:artist:[a-zA-Z0-9]+$/.test(id)))];
     let cursor = 0;
     async function worker() {
       while (cursor < ids.length && !cancelled()) {
@@ -246,42 +265,41 @@ export async function initExtension({
       }
     }
     await Promise.all([worker(), worker()]);
-    return tracks.map(t => ({
+    return tracks.map((t) => ({
       ...t,
-      genres: [...new Set(t.artistIds.flatMap(id => tags.get(id) || []))],
-      genresIncomplete: !t.artistIds.length || t.artistIds.length < t.artists.length ||
-        t.artistIds.some(id => !tags.get(id)?.length),
+      genres: [...new Set(t.artistIds.flatMap((id) => tags.get(id) || []))],
+      genresIncomplete: !t.artistIds.length || t.artistIds.length < t.artists.length || t.artistIds.some((id) => !tags.get(id)?.length)
     }));
   }
-
   async function filterPlaylist(uri) {
     const ac = typeof AbortController === "function" ? new AbortController() : null;
-    const cancelOpts = ac ? { onCancel: () => ac.abort() } : undefined;
+    const cancelOpts = ac ? { onCancel: () => ac.abort() } : void 0;
     let snapshot, rows, tracks;
     try {
       WayfinderUI.progress(uri, "Reading playlist", "Checking track metadata…", null, cancelOpts);
       snapshot = await playlists.read(uri, true, { allowReadOnly: true });
       checkAborted(ac?.signal);
-      rows = snapshot.items.filter(t => supported(t) && !t.isLocal && !t.is_local);
-      tracks = await describe(rows, (n, total) =>
-        WayfinderUI.progress(uri, "Analyzing tracks", n + " / " + total, total ? (n / total) * 100 : null, cancelOpts), ac?.signal);
+      rows = snapshot.items.filter((t) => supported(t) && !t.isLocal && !t.is_local);
+      tracks = await describe(rows, (n, total) => WayfinderUI.progress(uri, "Analyzing tracks", n + " / " + total, total ? n / total * 100 : null, cancelOpts), ac?.signal);
     } catch (e) {
-      if (isAbortError(e)) { WayfinderUI.clear(uri); say("Cancelled"); return; }
+      if (isAbortError(e)) {
+        WayfinderUI.clear(uri);
+        say("Cancelled");
+        return;
+      }
       throw e;
     }
     if (!tracks.length) throw Error("No supported tracks to filter");
     WayfinderUI.clear(uri);
-    // Do not interpret a name used for mixer diversity as an artist ID.
     tracks.forEach((track, i) => {
-      track.artistIds = (rows[i].artists || []).map(a =>
-        a.uri || (/^[a-zA-Z0-9]{22}$/.test(a.id) ? "spotify:artist:" + a.id : null)).filter(Boolean);
+      track.artistIds = (rows[i].artists || []).map((a) => a.uri || (/^[a-zA-Z0-9]{22}$/.test(a.id) ? "spotify:artist:" + a.id : null)).filter(Boolean);
     });
     const choice = await WayfinderUI.filterModal(snapshot, tracks, tagGenres);
     if (!choice) return;
     const { rules, classified, existing, name } = choice;
     const { keep, remove, unknown } = WayfinderFilter.evaluate(classified, rules);
-    const unverified = new Set(unknown.map(t => t.uid));
-    const matches = keep.filter(t => !unverified.has(t.uid));
+    const unverified = new Set(unknown.map((t) => t.uid));
+    const matches = keep.filter((t) => !unverified.has(t.uid));
     if (!matches.length) throw Error("No confirmed matches");
     if (existing) {
       if (!snapshot.canEdit || !remove.length) throw Error("No editable selection");
@@ -291,12 +309,11 @@ export async function initExtension({
       say("Removed " + remove.length + " tracks · Remaining order verified");
     } else {
       WayfinderUI.progress(uri, "Creating filtered copy", name);
-      const copy = await createPlaylist([uri], name, matches.map(t => t.uri));
+      const copy = await createPlaylist([uri], name, matches.map((t) => t.uri));
       Platform.History.push(URI.fromString(copy).toURLPath(true));
       say("Filtered copy verified · " + matches.length + " tracks");
     }
   }
-
   async function resolveSeedLabel(uri, type) {
     const adapter = getCrawlerAdapter();
     try {
@@ -310,10 +327,10 @@ export async function initExtension({
         const meta = await Platform.PlaylistAPI.getMetadata(uri);
         if (meta?.name) return meta.name;
       }
-    } catch { /* fallback to ID */ }
+    } catch {
+    }
     return uri.split(":").pop();
   }
-
   async function addToTray(uris) {
     const tray = loadTray();
     let added = 0;
@@ -327,15 +344,16 @@ export async function initExtension({
     saveTray(tray);
     say(added ? `Added ${added} seed${added === 1 ? "" : "s"} to Crawler tray (${tray.length} total)` : `Already in Crawler tray (${tray.length} seeds)`);
   }
-
   let crawling = false;
   async function openCrawler(extraUris = []) {
     if (crawling) return say("Seed Crawler is already running.");
     crawling = true;
-    try { return await runCrawler(extraUris); }
-    finally { crawling = false; }
+    try {
+      return await runCrawler(extraUris);
+    } finally {
+      crawling = false;
+    }
   }
-
   async function runCrawler(extraUris) {
     const tray = loadTray();
     const merged = [...tray];
@@ -348,24 +366,23 @@ export async function initExtension({
     const adapter = getCrawlerAdapter();
     const cfg = await WayfinderUI.crawlerModal(merged, { onChange: saveTray, search: adapter.searchSeeds });
     if (!cfg) return;
-
     saveTray(cfg.seeds);
     const jobKey = "crawler:" + Date.now();
     try {
       log("crawl start", { seeds: cfg.seeds, rounds: cfg.rounds, targetSize: cfg.targetSize, mode: cfg.mode, includeSeeds: cfg.includeSeeds });
-      const search = mode => {
+      const search = (mode) => {
         const ac = typeof AbortController === "function" ? new AbortController() : null;
-        const cancelOpts = ac ? { onCancel: () => ac.abort() } : undefined;
+        const cancelOpts = ac ? { onCancel: () => ac.abort() } : void 0;
         return WayfinderCrawler.crawl(cfg.seeds, adapter, {
           rounds: cfg.rounds,
           targetSize: cfg.targetSize,
           mode,
           includeSeeds: cfg.includeSeeds,
           signal: ac?.signal,
-          onProgress: p => {
-            const pct = p.totalRounds ? Math.min(95, Math.round((p.round / p.totalRounds) * 90)) : null;
+          onProgress: (p) => {
+            const pct = p.totalRounds ? Math.min(95, Math.round(p.round / p.totalRounds * 90)) : null;
             WayfinderUI.progress(jobKey, `Finding tracks · Round ${p.round}/${p.totalRounds}`, `${p.phase} (${p.candidates} tracks · ${p.artistsExpanded ?? 0} artists)`, pct, cancelOpts);
-          },
+          }
         });
       };
       let result = await search(cfg.mode);
@@ -373,7 +390,6 @@ export async function initExtension({
         log("crawl empty", { stats: result.stats, diag: adapter.getDiagnostics?.() });
         throw Error(cfg.mode === "tight" ? "No verified matches in Tight. Try Balanced or different seeds." : "No tracks found from those seeds");
       }
-
       if (!result.stats.discoveries) throw Error("No new matches. Try Balanced or change your seeds.");
       WayfinderUI.clear(jobKey);
       let playlistName = cfg.name;
@@ -395,8 +411,13 @@ export async function initExtension({
         finalTracks = preview.tracks || [];
         if (!finalTracks.length) return;
       } else if (result.tracks.length < cfg.targetSize) {
-        const decision = await WayfinderUI.confirm(cfg.name, `Create ${result.tracks.length} of ${cfg.targetSize} requested tracks`,
-          result.tracks.length, null, cfg.mode === "tight");
+        const decision = await WayfinderUI.confirm(
+          cfg.name,
+          `Create ${result.tracks.length} of ${cfg.targetSize} requested tracks`,
+          result.tracks.length,
+          null,
+          cfg.mode === "tight"
+        );
         if (!decision) return;
         if (decision === "balanced") {
           const wider = await search("balanced");
@@ -409,12 +430,10 @@ export async function initExtension({
         finalTracks = result.tracks;
       }
       let fluidityMsg = "";
-
       WayfinderUI.progress(jobKey, "Creating playlist", playlistName);
-      const requested = finalTracks.map(t => t.uri);
-      const sources = cfg.seeds.filter(s => s.type === "playlist" && s.uri).map(s => s.uri);
+      const requested = finalTracks.map((t) => t.uri);
+      const sources = cfg.seeds.filter((s) => s.type === "playlist" && s.uri).map((s) => s.uri);
       const newUri = await createPlaylist(sources, playlistName, requested);
-
       if (cfg.autoMix && finalTracks.length >= 3) {
         WayfinderUI.progress(jobKey, "Mixing crawled playlist", `Loading Spotify v2 audio data & ordering ${finalTracks.length} tracks…`);
         await new Promise((r) => setTimeout(r, 900));
@@ -425,11 +444,11 @@ export async function initExtension({
             const v2Tracks = await describe(meta.items);
             if (!matchesCopy(v2Tracks, requested)) throw Error("Incomplete audio metadata read");
             const dna = Core.analyzePlaylist(v2Tracks);
-            const groupByVibe = !!(dna && (dna.effectiveVibes >= 2.0 || dna.mixProfile === "open_format"));
+            const groupByVibe = !!(dna && (dna.effectiveVibes >= 2 || dna.mixProfile === "open_format"));
             const order = await runOrder(v2Tracks, { preset: "auto", groupByVibe, dna });
             validateOrder(v2Tracks, order);
             const rep = Core.check(v2Tracks, order, { dna });
-            const target = order.map(i => v2Tracks[i]);
+            const target = order.map((i) => v2Tracks[i]);
             WayfinderUI.clear(jobKey);
             if (await playlists.applyConfirmed(newUri, meta, target)) {
               finalTracks = order.map((i) => v2Tracks[i]);
@@ -437,7 +456,7 @@ export async function initExtension({
               mixSnapshots.set(newUri.split(":").pop(), {
                 fluidityScore: rep.fluidityScore,
                 profile: dna?.mixProfile,
-                digests: order.map((i) => trackDigest(v2Tracks[i])),
+                digests: order.map((i) => trackDigest(v2Tracks[i]))
               });
             }
           });
@@ -445,7 +464,6 @@ export async function initExtension({
           throw Error(`Playlist created. Auto Mix not verified. ${mixErr.message}`);
         }
       }
-
       Platform.History.push(URI.fromString(newUri).toURLPath(true));
       WayfinderUI.clear(jobKey);
       const diagnostics = adapter.getDiagnostics();
@@ -458,117 +476,198 @@ export async function initExtension({
       return { newUri, ...result, tracks: finalTracks };
     } catch (e) {
       WayfinderUI.clear(jobKey);
-      if (isAbortError(e)) { say("Search cancelled"); return; }
+      if (isAbortError(e)) {
+        say("Search cancelled");
+        return;
+      }
       log("crawl error", e?.message || e, adapter.getDiagnostics?.());
       say(e?.message || "crawler failed", true);
     }
   }
-
-  async function tuneTransitions(uri) {
+  function hasMixingApi() {
+    const api = Platform.PlaylistMixingAPI;
+    return [
+      "getComposedTransitionForTrackPair",
+      "getCustomTransitionForTrackPair",
+      "invalidateTransitionCache",
+      "setTransitionForTrack",
+      "playTransitionPreview",
+      "stopTransitionPreview"
+    ].every((k) => typeof api?.[k] === "function");
+  }
+  async function tuneTransitions(uri, { autoApply = false, audioTracks = null } = {}) {
     const api = Platform.PlaylistMixingAPI;
     const T = WayfinderTransitions;
-    if (!["getComposedTransitionForTrackPair","getCustomTransitionForTrackPair","invalidateTransitionCache",
-          "setTransitionForTrack","playTransitionPreview","stopTransitionPreview"].every(k => typeof api?.[k] === "function"))
+    if (!hasMixingApi())
       throw Error("This Spotify client does not expose the Mix editor.");
     const read = async () => {
       const snapshot = await playlists.read(uri);
       if (!snapshot.customMix) throw Error("Enable Mix on a playlist you own with editable transitions.");
       return snapshot.items;
     };
+    if (autoApply) await new Promise((resolve) => setTimeout(resolve, 800));
     const items = await read();
-    const stats = {custom:0,missing:0,unavailable:0,styles:[]};
-    const limited=e=>Number(e?.status ?? e?.code)===429;
-    // Match Spotify's native preset enum only when the client supplies these styles.
-    const styles={1:"Fade",2:"EQ swap",3:"Bass swap",4:"Bass swap + filter in",
-      5:"Bass swap + filter out",6:"Bass swap + echo",8:"Filter out",9:"Filter in",10:"Filter in/out",11:"Cut"};
-    const ids=Object.keys(styles).map(Number);
+    const audioByUri = new Map();
     try {
-      stats.max=await api.getMaxTransitionLength?.();
-      const result=await api.getStylesForPresetIds?.(ids);
-      if (result?.presetStyles?.length===ids.length)
-        stats.styles=ids.filter((id,i)=>result.presetStyles[i]?.volumeStyle).map(id=>({id,name:styles[id]}));
-    } catch(e) { if(limited(e)) throw e; }
+      const described = Array.isArray(audioTracks) && audioTracks.length ? audioTracks : await describe(items.filter(supported));
+      for (const t of described || []) {
+        if (t?.uri) audioByUri.set(t.uri, t);
+      }
+    } catch {
+    }
+    const withAudio = (item) => {
+      const m = audioByUri.get(item?.uri);
+      return m ? { ...item, bpm: m.bpm, cam: m.cam, energy: m.energy, timeSignature: m.timeSignature, instrumentalness: m.instrumentalness, speechiness: m.speechiness } : item;
+    };
+    const stats = { custom: 0, missing: 0, unavailable: 0, styles: [] };
+    const limited = (e) => Number(e?.status ?? e?.code) === 429;
+    const styles = {
+      1: "Fade",
+      2: "EQ swap",
+      3: "Bass swap",
+      4: "Bass swap + filter in",
+      5: "Bass swap + filter out",
+      6: "Bass swap + echo",
+      8: "Filter out",
+      9: "Filter in",
+      10: "Filter in/out",
+      11: "Cut"
+    };
+    const ids = Object.keys(styles).map(Number);
+    try {
+      stats.max = await api.getMaxTransitionLength?.();
+      const result = await api.getStylesForPresetIds?.(ids);
+      if (result?.presetStyles?.length === ids.length)
+        stats.styles = ids.filter((id, i) => result.presetStyles[i]?.volumeStyle).map((id) => ({ id, name: styles[id] }));
+    } catch (e) {
+      if (limited(e)) throw e;
+    }
     const cache = new Map();
     let lyricCooldown = false;
     async function vocals(t) {
       if (cache.has(t.uri)) return cache.get(t.uri);
       if (lyricCooldown || !Spicetify.CosmosAsync?.get) return null;
       const image = t.album?.images?.[0]?.url || t.images?.[0]?.url || "";
-      const path = image ? "/image/"+encodeURIComponent(image) : "";
+      const path = image ? "/image/" + encodeURIComponent(image) : "";
       let timing = null;
       try {
-        const data = await Spicetify.CosmosAsync.get("https://spclient.wg.spotify.com/color-lyrics/v2/track/"+
-          t.uri.split(":")[2]+path+"?format=json&vocalRemoval=false");
-        if ([401,403,429].includes(Number(data?.code ?? data?.status))) lyricCooldown = true;
-        timing = T.intervals(data?.lyrics,t.duration?.milliseconds);
+        const data = await Spicetify.CosmosAsync.get("https://spclient.wg.spotify.com/color-lyrics/v2/track/" + t.uri.split(":")[2] + path + "?format=json&vocalRemoval=false");
+        if ([401, 403, 429].includes(Number(data?.code ?? data?.status))) lyricCooldown = true;
+        timing = T.intervals(data?.lyrics, t.duration?.milliseconds);
       } catch (e) {
-        if ([401,403,429].includes(Number(e?.status ?? e?.code))) lyricCooldown = true;
+        if ([401, 403, 429].includes(Number(e?.status ?? e?.code))) lyricCooldown = true;
       }
-      cache.set(t.uri,timing);
+      cache.set(t.uri, timing);
       return timing;
     }
-    const rows=[];
-    const scan = WayfinderUI.scanStatus();
+    const rows = [];
+    let autoCancelled = false;
+    const scan = autoApply ? {
+      cancelled: () => autoCancelled,
+      update: (done, total) => WayfinderUI.progress(uri, "Tuning DJ transitions", `Scanning ${done} / ${total}`, total ? Math.round(done / total * 100) : null, { onCancel: () => { autoCancelled = true; } }),
+      close: () => WayfinderUI.clear(uri)
+    } : WayfinderUI.scanStatus();
     try {
       api.invalidateTransitionCache(uri);
-      for (let i=0; i<items.length-1; i++) {
-        if (scan.cancelled()) return;
-        scan.update(i+1,items.length-1,rows.length);
-        const a=items[i], b=items[i+1];
+      for (let i = 0; i < items.length - 1; i++) {
+        if (scan.cancelled()) return 0;
+        scan.update(i + 1, items.length - 1, rows.length);
+        const a = withAudio(items[i]), b = withAudio(items[i + 1]);
         if (!supported(a) || !supported(b) || !a.duration?.milliseconds || !b.duration?.milliseconds) {
           stats.unavailable++;
           continue;
         }
-        if (i) await new Promise(resolve=>setTimeout(resolve,220));
+        if (i) await new Promise((resolve) => setTimeout(resolve, 220));
         if (scan.cancelled()) return;
-        const ctx=T.context(a,b);
+        const ctx = T.context(a, b);
         let current;
         try {
-          if (await api.getCustomTransitionForTrackPair(uri,a.uri,b.uri,ctx)) { stats.custom++; continue; }
-          current=await api.getComposedTransitionForTrackPair(uri,a.uri,b.uri,ctx);
-        } catch(e) {
+          if (await api.getCustomTransitionForTrackPair(uri, a.uri, b.uri, ctx)) {
+            stats.custom++;
+            continue;
+          }
+          current = await api.getComposedTransitionForTrackPair(uri, a.uri, b.uri, ctx);
+        } catch (e) {
           if (limited(e)) throw e;
           stats.unavailable++;
           continue;
         }
-        const o=current?.overlap;
-        // Native Auto can include pre-roll. Only its unedited preview keeps that padding.
-        const base=T.recipe(current,a,b,o?.startBMs<0 ? {...o,startBMs:0} : o);
-        if (!base) { stats.unavailable++; continue; }
-        const A=await vocals(a), B=await vocals(b);
-        if (!A || !B) stats.missing++;
-        const choices=[];
-        if (T.clashMs(current.overlap,A,B)>=350 && api.getAutoTransitionCandidatesForTrackPair) {
-          let pair;
-          try { pair=await api.getAutoTransitionCandidatesForTrackPair(a.uri,b.uri,ctx); }
-          catch(e) { if(limited(e)) throw e; }
-          if (pair?.autoTransition) choices.push(pair.autoTransition);
-          if (pair?.beatmatchedCandidate && pair.beatmatchOverrideAllowed!==false) choices.push(pair.beatmatchedCandidate);
+        const o = current?.overlap;
+        const base = T.recipe(current, a, b, o?.startBMs < 0 ? { ...o, startBMs: 0 } : o);
+        if (!base) {
+          stats.unavailable++;
+          continue;
         }
-        const candidate=T.plan(a,b,current,choices,A,B);
-        const proposed=stats.max>0 && candidate?.transition.overlap.durationMs>stats.max ? null : candidate;
+        const A = await vocals(a), B = await vocals(b);
+        if (!A || !B) stats.missing++;
+        const choices = [];
+        if (T.needsAttention(a, b, current.overlap, A, B) && api.getAutoTransitionCandidatesForTrackPair) {
+          let pair;
+          try {
+            pair = await api.getAutoTransitionCandidatesForTrackPair(a.uri, b.uri, ctx);
+          } catch (e) {
+            if (limited(e)) throw e;
+          }
+          if (pair?.autoTransition) choices.push(pair.autoTransition);
+          if (pair?.beatmatchedCandidate && pair.beatmatchOverrideAllowed !== false) choices.push(pair.beatmatchedCandidate);
+        }
+        const candidate = T.plan(a, b, current, choices, A, B, { styles: stats.styles });
+        const proposed = stats.max > 0 && candidate?.transition.overlap.durationMs > stats.max ? null : candidate;
+        const activeTransition = proposed?.transition || base;
+        const recommendedStyle = proposed?.recommendedStyle || T.recommendStyle?.(a, b, activeTransition.overlap, T.clashMs(activeTransition.overlap, A, B), stats.styles) || null;
         if (scan.cancelled()) return;
-        rows.push({a,b,index:i,current,base,transition:base,choices,linesA:A,linesB:B,...proposed,
-          suggested:proposed?.transition,selected:!!proposed});
+        rows.push({
+          a,
+          b,
+          index: i,
+          current,
+          base,
+          transition: base,
+          choices,
+          linesA: A,
+          linesB: B,
+          ...proposed,
+          recommendedStyle,
+          suggested: proposed?.transition,
+          selected: !!proposed
+        });
       }
-    } finally { scan.close(); }
-    if (!rows.length) throw Error("No editable Auto transitions found. Existing custom transitions were preserved.");
+    } finally {
+      scan.close();
+    }
+    if (!rows.length) {
+      if (autoApply) return 0;
+      throw Error("No editable Auto transitions found. Existing custom transitions were preserved.");
+    }
     let savedTotal = 0;
     const onSave = async (batch, onProgress) => {
       const count = await T.save(api, uri, batch, read, onProgress);
       savedTotal += count;
       return count;
     };
+    if (autoApply) {
+      const proposedRows = rows.filter((r) => r.suggested).map((r) => ({ ...r, transition: r.suggested }));
+      const safeBatch = [];
+      for (const row of proposedRows) {
+        if (!T.collision([...safeBatch, row])) safeBatch.push(row);
+      }
+      if (!safeBatch.length) return 0;
+      try {
+        await onSave(safeBatch, (n, total) => WayfinderUI.progress(uri, "Applying DJ transitions", `${n} / ${total}`, total ? Math.round(n / total * 100) : null));
+      } finally {
+        WayfinderUI.clear(uri);
+      }
+      return savedTotal;
+    }
     const selected = await WayfinderUI.tune(rows, stats, api, uri, onSave);
     if (selected?.length) {
-      await onSave(selected, (n, total) => WayfinderUI.progress(uri, "Saving transitions", n + " / " + total, total ? (n / total) * 100 : null));
+      await onSave(selected, (n, total) => WayfinderUI.progress(uri, "Saving transitions", n + " / " + total, total ? n / total * 100 : null));
     }
     if (savedTotal > 0) {
       say(`Verified ${savedTotal} custom transition${savedTotal === 1 ? "" : "s"}. Playlist order unchanged.`);
     }
     return savedTotal;
   }
-
   const { activePlaylistUri, openHub, syncBarAndHub, refreshOpenHub } = createHubController({
     Platform,
     playlists,
@@ -578,28 +677,38 @@ export async function initExtension({
     filterPlaylist,
     tuneTransitions,
     openCrawler,
-    addToTray,
+    addToTray
   });
-
-  Spicetify.SVGIcons["wayfinder"] =
-    '<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><circle cx="1.8" cy="10" r="1.15"/><path d="M3 10h1V7a.8.8 0 0 1 1.6 0v5a.8.8 0 0 0 1.6 0V4a.8.8 0 0 1 1.6 0v7a.8.8 0 0 0 1.6 0V7a.8.8 0 0 1 1.6 0v2l2.5-3.5"/></g><path fill="currentColor" d="M12.3 4.8 16 3.6 15.2 7Z"/>';
+  Spicetify.SVGIcons["wayfinder"] = '<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><circle cx="1.8" cy="10" r="1.15"/><path d="M3 10h1V7a.8.8 0 0 1 1.6 0v5a.8.8 0 0 0 1.6 0V4a.8.8 0 0 1 1.6 0v7a.8.8 0 0 0 1.6 0V7a.8.8 0 0 1 1.6 0v2l2.5-3.5"/></g><path fill="currentColor" d="M12.3 4.8 16 3.6 15.2 7Z"/>';
   const { Item, SubMenu } = Spicetify.ContextMenu;
-  const filterAction = () => new Item("Filter playlist", ([uri]) => playlists.run(uri, () => filterPlaylist(uri)),
-    uris => uris.length === 1 && URI.isPlaylistV1OrV2(uris[0]), "wayfinder");
+  const filterAction = () => new Item(
+    "Filter playlist",
+    ([uri]) => playlists.run(uri, () => filterPlaylist(uri)),
+    (uris) => uris.length === 1 && URI.isPlaylistV1OrV2(uris[0]),
+    "wayfinder"
+  );
   new SubMenu("Wayfinder", [
     new Item("Mix existing playlist", ([uri]) => start(uri, true), ([uri]) => URI.isPlaylistV1OrV2(uri)),
     new Item("Create mixed copy", ([uri]) => start(uri), ([uri]) => URI.isPlaylistV1OrV2(uri)),
-    new Item("Undo last reorder", ([uri]) => playlists.run(uri, () => playlists.restore(uri)),
-      ([uri]) => URI.isPlaylistV1OrV2(uri) && playlists.canUndo(uri)),
+    new Item(
+      "Undo last reorder",
+      ([uri]) => playlists.run(uri, () => playlists.restore(uri)),
+      ([uri]) => URI.isPlaylistV1OrV2(uri) && playlists.canUndo(uri)
+    ),
     new Item("Find matching tracks", (uris) => openCrawler(uris)),
     new Item("Add to seed tray", (uris) => addToTray(uris)),
     new Item("Open seed tray", () => openCrawler([])),
-    new Item("Tune transitions", ([uri]) => playlists.run(uri, () => tuneTransitions(uri)),
-      ([uri]) => URI.isPlaylistV1OrV2(uri)),
-    ...["Resume reorder", "Restore original order"].map((label, i) =>
-      new Item(label, ([uri]) => playlists.run(uri, () => playlists.recover(uri, i === 1)),
-        ([uri]) => URI.isPlaylistV1OrV2(uri) && playlists.canResume(uri))),
-    filterAction(),
+    new Item(
+      "Tune transitions",
+      ([uri]) => playlists.run(uri, () => tuneTransitions(uri)),
+      ([uri]) => URI.isPlaylistV1OrV2(uri)
+    ),
+    ...["Resume reorder", "Restore original order"].map((label, i) => new Item(
+      label,
+      ([uri]) => playlists.run(uri, () => playlists.recover(uri, i === 1)),
+      ([uri]) => URI.isPlaylistV1OrV2(uri) && playlists.canResume(uri)
+    )),
+    filterAction()
   ], (uris) => uris.length >= 1 && uris.every((u) => !!seedTypeFromUri(u)), false, "wayfinder").register();
   filterAction().register?.();
   if (Spicetify.Topbar?.Button)

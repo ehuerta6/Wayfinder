@@ -1,4 +1,3 @@
-// Action bar button and Wayfinder Hub drawer controller.
 export function createHubController({
   Platform,
   playlists,
@@ -8,15 +7,13 @@ export function createHubController({
   filterPlaylist,
   tuneTransitions,
   openCrawler,
-  addToTray,
+  addToTray
 }) {
-  // --- Unified Playlist Action Bar Button & Wayfinder Hub Drawer (Phase 2) ---
   function activePlaylistUri() {
     const path = Platform.History?.location?.pathname || window.location?.pathname || "";
     const m = /^\/playlist\/([a-zA-Z0-9]+)/.exec(path);
     return m ? `spotify:playlist:${m[1]}` : null;
   }
-
   function makeHubContext(uri, meta = null) {
     const trayCount = loadTray().length;
     if (!uri) {
@@ -24,7 +21,7 @@ export function createHubController({
         uri: null,
         name: "Wayfinder",
         trayCount,
-        onOpenTray: () => openCrawler([]),
+        onOpenTray: () => openCrawler([])
       };
     }
     return {
@@ -45,29 +42,30 @@ export function createHubController({
       onRollback: () => playlists.run(uri, () => playlists.recover(uri, true)),
       onUndo: () => playlists.run(uri, () => playlists.restore(uri)),
       onCrawlHere: () => openCrawler([uri]),
-      onAddTray: async () => { await addToTray([uri]); refreshOpenHub(); },
-      onOpenTray: () => openCrawler([]),
+      onAddTray: async () => {
+        await addToTray([uri]);
+        refreshOpenHub();
+      },
+      onOpenTray: () => openCrawler([])
     };
   }
-
   async function loadHubMeta(uri) {
     if (!uri) return null;
     try {
       const m = await Platform.PlaylistAPI.getMetadata(uri);
       if (!m) return null;
       const isMix = m.formatListData?.attributes?.mix === "true";
-      const canEdit = typeof m.canEditItems === "boolean" ? m.canEditItems : (m.canAdd ?? m.isOwnedBySelf);
+      const canEdit = typeof m.canEditItems === "boolean" ? m.canEditItems : m.canAdd ?? m.isOwnedBySelf;
       return {
         name: m.name,
         canEdit,
         isMix,
-        customMix: m.isOwnedBySelf === true && isMix && m.formatListData?.attributes?.["mix-type"] !== "only-auto",
+        customMix: m.isOwnedBySelf === true && isMix && m.formatListData?.attributes?.["mix-type"] !== "only-auto"
       };
     } catch {
       return null;
     }
   }
-
   let hubReqSeq = 0;
   async function refreshOpenHub() {
     if (!WayfinderUI.isHubOpen?.()) return;
@@ -78,7 +76,6 @@ export function createHubController({
       WayfinderUI.refreshHub?.(makeHubContext(uri, meta));
     }
   }
-
   async function openHub(preferredTab) {
     const uri = activePlaylistUri();
     WayfinderUI.toggleHub?.(makeHubContext(uri), preferredTab);
@@ -89,67 +86,62 @@ export function createHubController({
       WayfinderUI.refreshHub?.(makeHubContext(uri, meta));
     }
   }
-
   function isOwnNode(node) {
     if (!node || node.nodeType !== 1) return false;
     return Boolean(
-      node.classList?.contains("wayfinder-hub") ||
-      node.classList?.contains("wayfinder-stack") ||
-      node.classList?.contains("wayfinder-bar-btn") ||
-      node.classList?.contains("wayfinder-year") ||
-      node.closest?.(".wayfinder-hub, .wayfinder-stack, .wayfinder-confirm, .wayfinder-year")
+      node.classList?.contains("wayfinder-hub") || node.classList?.contains("wayfinder-stack") || node.classList?.contains("wayfinder-bar-btn") || node.classList?.contains("wayfinder-year") || node.closest?.(".wayfinder-hub, .wayfinder-stack, .wayfinder-confirm, .wayfinder-year")
     );
   }
-
   function syncBarAndHub() {
     if (typeof document.querySelector !== "function") return;
     const uri = activePlaylistUri();
     const bar = document.querySelector('[data-testid="action-bar-row"]');
     if (bar && uri) {
-      let btn = /** @type {HTMLButtonElement | null} */ (bar.querySelector(".wayfinder-bar-btn"));
+      let btn = bar.querySelector(".wayfinder-bar-btn");
       if (!btn) {
-        btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "wayfinder-bar-btn";
-        btn.setAttribute("aria-label", "Open Wayfinder Hub");
+        const created = document.createElement("button");
+        created.type = "button";
+        created.className = "wayfinder-bar-btn";
+        created.setAttribute("aria-label", "Open Wayfinder Hub");
         const mark = document.createElement("i");
         mark.className = "wayfinder-mark";
         mark.style.cssText = "width:26px;height:16px";
         const lbl = document.createElement("span");
         lbl.textContent = "Wayfinder";
-        const dot = document.createElement("span");
-        dot.className = "wayfinder-bar-dot";
-        dot.style.display = "none";
-        btn.append(mark, lbl, dot);
-        btn.onclick = () => openHub();
-        bar.append(btn);
+        const dot2 = document.createElement("span");
+        dot2.className = "wayfinder-bar-dot";
+        dot2.style.display = "none";
+        created.append(mark, lbl, dot2);
+        created.onclick = () => openHub();
+        bar.append(created);
+        btn = created;
       }
-      const dot = /** @type {HTMLElement | null} */ (btn.querySelector(".wayfinder-bar-dot"));
+      const dot = btn.querySelector(".wayfinder-bar-dot");
       const wantDisplay = playlists.canResume(uri) ? "" : "none";
-      if (dot && dot.style.display !== wantDisplay) dot.style.display = wantDisplay;
+      if (dot instanceof HTMLElement && dot.style.display !== wantDisplay) dot.style.display = wantDisplay;
     }
   }
-
   if (typeof MutationObserver === "function" && typeof document.querySelector === "function") {
     let barTimer = null;
     const scheduleBar = () => {
       if (barTimer) return;
-      barTimer = setTimeout(() => { barTimer = null; syncBarAndHub(); }, 250);
+      barTimer = setTimeout(() => {
+        barTimer = null;
+        syncBarAndHub();
+      }, 250);
     };
     const obs = new MutationObserver((muts) => {
       const uri = activePlaylistUri();
       if (!uri) return;
-      // Ignore mutations created by Wayfinder itself (Hub drawer, toasts, bar button, year cells).
       if (Array.isArray(muts) && muts.length) {
         const relevant = muts.some((m) => {
           if (isOwnNode(m.target)) return false;
-          const touched = [...(m.addedNodes || []), ...(m.removedNodes || [])];
+          const touched = [...m.addedNodes || [], ...m.removedNodes || []];
           if (touched.length && touched.every(isOwnNode)) return false;
           return true;
         });
         if (!relevant) return;
       }
-      // Only schedule if the action bar button isn't mounted yet.
       const bar = document.querySelector('[data-testid="action-bar-row"]');
       if (bar && bar.querySelector(".wayfinder-bar-btn")) return;
       scheduleBar();
@@ -162,6 +154,5 @@ export function createHubController({
     });
     scheduleBar();
   }
-
   return { activePlaylistUri, makeHubContext, loadHubMeta, openHub, syncBarAndHub, refreshOpenHub };
 }

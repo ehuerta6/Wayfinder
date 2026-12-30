@@ -4,30 +4,31 @@
 
 *Find your way through music.*
 
-Wayfinder is a [Spicetify](https://spicetify.app/) extension for Spotify Desktop. Give it a favorite track, artist or playlist and it searches for related music. You can also filter an existing playlist, try a different track order or listen to transitions before you save them.
+Wayfinder is a [Spicetify](https://spicetify.app/) extension for Spotify Desktop. Discover related tracks with explainable match reasons, filter playlists by audio traits, sequence playlists with harmonic + BPM flow in a background Web Worker, and tune Spotify Mix transitions by ear.
 
-[Install](#install) · [User guide](docs/guide.md) · [How mixing works](docs/how-it-works.md) · [Changelog](CHANGELOG.md)
+[Install](#install) · [User guide](docs/guide.md) · [How mixing works](docs/how-it-works.md) · [DJ mixing techniques](docs/mixing-techniques.md) · [Changelog](CHANGELOG.md)
 
-## Discover music
+## Features
 
-Looking for songs that fit a playlist you already have? Right-click it and choose **Wayfinder → Find matching tracks**. Open **Advanced options** and turn off **Include seed tracks** to leave every song on the original playlist out of the results.
-
-Choose a discovery mode and a target size before you start. Wayfinder creates a new playlist automatically if it finds enough tracks. If it finds fewer, you can review the count before saving. [Explore discovery modes and combine sources](docs/discovery.md).
-
-## Shape a playlist
+- **Wayfinder Hub**: Quick right-side drawer from the playlist action bar or top bar with Order, Tune, and Discover tabs, plus persisted recovery and undo banners across Spotify reloads.
+- **Explainable Seed Crawler**: Right-click any track, artist, or playlist and choose **Wayfinder → Find matching tracks**. Inspect why each track matched (shared producer, same scene, vibe compatibility), toggle tracks, rename the playlist, or retry **Balanced** before writing anything to Spotify.
+- **Harmonic + BPM Ordering**: Sequences playlists by Camelot key, tempo flow, groove family, vocal-clash avoidance, and energy arcs. Large playlists (`>= 150` tracks) run in an inline Blob Web Worker with cancelable progress and automatic main-thread fallback.
+- **Tune Transitions by Ear**: Compare Spotify Auto vs. custom transitions with A/B playback, 2-lane overlap timeline, 1-click DJ technique presets (Bass Swap, EQ Swap, Filter Out, Echo/Cut), automatic style suggestions, and bar-aligned A/B boundary nudges.
+- **Playlist Filtering & Year Column**: Filter by vibe, artist genre, BPM, energy, or release year, and click the injected **Year** column header to sort playlists by release year.
 
 | I want to… | Where to start |
 | --- | --- |
+| Discover new tracks with match explanations | [Seed Crawler](docs/discovery.md) |
 | Keep only tracks that fit a mood, tempo or year range | [Filter playlist](docs/filtering.md) |
 | Try a new order without changing the original | [Create mixed copy](docs/mixing.md) |
-| Put older releases first | [Sort by year](docs/mixing.md#sort-by-release-year) |
-| Hear how two songs overlap | [Tune transitions](docs/transitions.md) |
+| Hear and tune how two songs overlap | [Tune transitions](docs/transitions.md) |
+| Learn practical DJ mixing techniques | [DJ mixing techniques](docs/mixing-techniques.md) |
 
-Edits to a shared playlist affect everyone. [Undo last reorder](docs/mixing.md#undo-or-recover-an-order) can restore track order only. It cannot restore removed songs or transition edits.
+Edits to a shared playlist affect everyone. [Undo last reorder](docs/mixing.md#undo-or-recover-an-order) restores track order only; it cannot restore removed songs or transition edits.
 
 ## Install
 
-Set up [Spicetify](https://spicetify.app/) first. If you used DJ Mix, disable its Marketplace entry or run `spicetify config extensions dj-mix.js-` before installing Wayfinder. Running both versions can duplicate controls.
+Set up [Spicetify](https://spicetify.app/) first. If you previously used DJ Mix, remove it before installing Wayfinder so controls do not duplicate (`spicetify config extensions dj-mix.js-` and remove any Marketplace entry).
 
 ### macOS and Linux
 
@@ -47,17 +48,16 @@ spicetify apply
 
 ### Check the installation
 
-After Spotify reopens, check the playlist **⋯** menu for **Wayfinder**. If it appears twice, check for a second installation before using it.
+After Spotify reopens, check the playlist **⋯** menu for **Wayfinder** and the top bar for **Wayfinder Hub**. To uninstall, run `spicetify config extensions wayfinder.js-`, then `spicetify apply` and delete `wayfinder.js` from the Extensions folder.
 
-To uninstall, run `spicetify config extensions wayfinder.js-`, then `spicetify apply` and delete `wayfinder.js` from the Extensions folder.
+## Development & Releases
 
-## Development
-
-Edit `src/`, then run these commands from the repository root with [Bun](https://bun.sh/) and Node.js installed.
+Edit `src/`, then run these commands from the repository root with [Bun](https://bun.sh/) and Node.js installed:
 
 ```sh
+bun install
 bun run build
 bun run verify
 ```
 
-The build writes `wayfinder.js`. Verification checks that the bundle matches the source, checks JavaScript syntax and runs the [offline tests](tests/). See [Development and testing](docs/development.md) for local installation, focused tests and desktop checks.
+`bun run build` bundles `src/index.js` into `wayfinder.js` via `esbuild`. `bun run verify` checks bundle freshness, syntax, Biome lint, TypeScript `tsc --noEmit`, and the full offline test suite. Pushing a `v*` tag matching `package.json` triggers `.github/workflows/release.yml` to verify and publish `wayfinder.js` with its SHA-256 checksum on GitHub Releases. See [Development and testing](docs/development.md) for details.
