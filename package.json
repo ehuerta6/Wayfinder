@@ -3,7 +3,6 @@
   "version": "1.2.0",
   "description": "Discover music from songs, artists and playlists, filter tracks, build harmonic mixes and tune transitions in Spotify with Spicetify.",
   "homepage": "https://github.com/ehuerta6/Wayfinder",
-  "license": "MIT",
   "scripts": {
     "build": "bun build.ts",
     "lint": "biome lint src tests build.ts",

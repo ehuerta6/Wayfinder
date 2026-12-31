@@ -3,8 +3,6 @@ import { buildSync } from "esbuild";
 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
 const logo = readFileSync("assets/wayfinder.svg", "utf8").trim();
 const logoDataUri = "data:image/svg+xml," + encodeURIComponent(logo);
-const banner = `// Wayfinder v${pkg.version} for Spicetify — ${pkg.homepage}
-// ${pkg.description}`;
 const result = buildSync({
   entryPoints: ["src/index.js"],
   bundle: true,
@@ -13,7 +11,7 @@ const result = buildSync({
   target: ["es2022"],
   write: false,
   legalComments: "none",
-  banner: { js: banner }
+  minifyWhitespace: true
 });
 const bundle = result.outputFiles[0].text.replace("wayfinder-logo.svg", logoDataUri);
 if (process.argv.includes("--check")) {
