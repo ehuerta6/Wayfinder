@@ -7,6 +7,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Spotify-Desktop-22D3EE?style=flat-square&amp;labelColor=334155" alt="Spotify Desktop">
   <img src="https://img.shields.io/badge/Spicetify-Extension-536BB4?style=flat-square&amp;labelColor=334155" alt="Spicetify extension">
+  <a href="https://github.com/ehuerta6/Wayfinder"><img src="https://img.shields.io/badge/GitHub-Wayfinder-536BB4?style=flat-square&amp;logo=github&amp;logoColor=white&amp;labelColor=334155" alt="View Wayfinder on GitHub"></a>
 </p>
 
 ## Features
@@ -75,4 +76,4 @@ You need edit access to change a shared playlist, and everyone sees the changes.
 
 [Undo last reorder](docs/mixing.md#undo-or-recover-an-order) restores the song order. It can’t recover deleted tracks or reverse transition edits. To edit transitions, you need a playlist you own and access to Spotify’s Mix editor.
 
-[User guide](docs/guide.md) · [Mixing techniques](docs/mixing-techniques.md) · [How ordering works](docs/how-it-works.md) · [Development](docs/development.md) · [Changelog](CHANGELOG.md)
+[User guide](docs/guide.md) · [Mixing techniques](docs/mixing-techniques.md) · [How ordering works](docs/how-it-works.md) · [Development](docs/development.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
