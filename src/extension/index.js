@@ -701,11 +701,11 @@ export async function initExtension({
     if (!hasMixingApi())
       throw Error("This Spotify client does not expose the Mix editor.");
     const read = async () => {
-      const snapshot = await playlists.read(uri);
+      const snapshot = await playlists.read(uri, true);
       if (!snapshot.customMix) throw Error("Enable Mix on a playlist you own with editable transitions.");
       return snapshot.items;
     };
-    if (autoApply && !notify) await new Promise((resolve) => setTimeout(resolve, 350));
+    if (autoApply && !notify) await new Promise((resolve) => setTimeout(resolve, 250));
     const items = await read();
     const supportedItems = items.filter(supported);
     const lyrKeys = [...new Set(supportedItems.map((it) => "lyr:" + it.uri.split(":")[2]))];
@@ -724,7 +724,7 @@ export async function initExtension({
     const ids = Object.keys(styles).map(Number);
     const limited = (e) => Number(e?.status ?? e?.code) === 429;
     const [described, lyrStored, maxLen, styleRes] = await Promise.all([
-      Array.isArray(audioTracks) && audioTracks.length ? Promise.resolve(audioTracks) : describe(supportedItems).catch(() => []),
+      Array.isArray(audioTracks) && audioTracks.length ? Promise.resolve(audioTracks) : describe(supportedItems, null, null, { skipAudioFetch: true }).catch(() => []),
       cacheGet(lyrKeys).catch(() => ({})),
       api.getMaxTransitionLength?.().catch((e) => {
         if (limited(e)) throw e;
@@ -767,7 +767,7 @@ export async function initExtension({
         try {
           const data = await Promise.race([
             Spicetify.CosmosAsync.get("https://spclient.wg.spotify.com/color-lyrics/v2/track/" + tid + path + "?format=json&vocalRemoval=false"),
-            new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))
+            new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 3500))
           ]);
           if ([401, 403, 429].includes(Number(data?.code ?? data?.status))) lyricCooldown = true;
           timing = T.intervals(data?.lyrics, t.duration?.milliseconds);
@@ -808,7 +808,7 @@ export async function initExtension({
           let current;
           let A = null, B = null;
           try {
-            const guardRpc = (p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))]);
+            const guardRpc = (p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 4500))]);
             if (await guardRpc(api.getCustomTransitionForTrackPair(uri, a.uri, b.uri, ctx))) {
               stats.custom++;
               scan.update(++done, totalPairs, rows.length);
@@ -842,7 +842,7 @@ export async function initExtension({
             try {
               const pair = await Promise.race([
                 api.getAutoTransitionCandidatesForTrackPair(a.uri, b.uri, ctx),
-                new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))
+                new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 4500))
               ]);
               if (pair?.autoTransition) choices.push(pair.autoTransition);
               if (pair?.beatmatchedCandidate && pair.beatmatchOverrideAllowed !== false) choices.push(pair.beatmatchedCandidate);
@@ -876,7 +876,7 @@ export async function initExtension({
           scan.update(++done, totalPairs, rows.length);
         }
       };
-      await Promise.all(Array.from({ length: Math.min(8, totalPairs) }, () => worker()));
+      await Promise.all(Array.from({ length: Math.min(16, totalPairs) }, () => worker()));
       if (rateLimitErr) throw rateLimitErr;
       if (scan.cancelled()) return 0;
     } finally {
@@ -899,17 +899,7 @@ export async function initExtension({
       savedTotal += count;
       return count;
     };
-    if (autoApply) {
-      const proposedRows = rows.filter((r) => r.suggested).map((r) => ({ ...r, transition: r.suggested }));
-      const safeBatch = [];
-      for (const row of proposedRows) {
-        const prev = safeBatch.at(-1);
-        if (!prev || prev.index + 1 !== row.index || !T.collision([prev, row])) safeBatch.push(row);
-      }
-      if (!safeBatch.length) {
-        if (notify) say("All transitions already look clean.");
-        return 0;
-      }
+    const saveBatchFast = async (batch, label) => {
       const saveAc = typeof AbortController === "function" ? new AbortController() : null;
       const saveCancelOpts = saveAc ? { onCancel: () => saveAc.abort() } : void 0;
       const saveStart = Date.now();
@@ -921,16 +911,29 @@ export async function initExtension({
         return `${doneCount} / ${totalCount} · ${eta}${skippedSuffix}`;
       };
       try {
-        WayfinderUI.progress(uri, "Applying DJ transitions", `0 / ${safeBatch.length}`, 0, saveCancelOpts);
+        WayfinderUI.progress(uri, label, `0 / ${batch.length}`, 0, saveCancelOpts);
         await onSave(
-          safeBatch,
-          (n, total, info) => WayfinderUI.progress(uri, "Applying DJ transitions", formatEta(n, total, info), total ? Math.round(n / total * 100) : null, saveCancelOpts),
-          { fast: true, signal: saveAc?.signal }
+          batch,
+          (n, total, info) => WayfinderUI.progress(uri, label, formatEta(n, total, info), total ? Math.round(n / total * 100) : null, saveCancelOpts),
+          { fast: batch.length > 1, signal: saveAc?.signal }
         );
       } finally {
         WayfinderUI.clear(uri);
-        log("auto-tune save", { saved: savedTotal, total: safeBatch.length, ms: Date.now() - saveStart });
+        log("tune save", { saved: savedTotal, total: batch.length, ms: Date.now() - saveStart });
       }
+    };
+    if (autoApply) {
+      const proposedRows = rows.filter((r) => r.suggested).map((r) => ({ ...r, transition: r.suggested }));
+      const safeBatch = [];
+      for (const row of proposedRows) {
+        const prev = safeBatch.at(-1);
+        if (!prev || prev.index + 1 !== row.index || !T.collision([prev, row])) safeBatch.push(row);
+      }
+      if (!safeBatch.length) {
+        if (notify) say("All transitions already look clean.");
+        return 0;
+      }
+      await saveBatchFast(safeBatch, "Applying DJ transitions");
       if (notify && savedTotal > 0) {
         say(`Auto-tuned ${savedTotal} transition${savedTotal === 1 ? "" : "s"}. Playlist order unchanged.`);
       }
@@ -938,10 +941,10 @@ export async function initExtension({
     }
     const selected = await WayfinderUI.tune(rows, stats, api, uri, onSave);
     if (selected?.length) {
-      await onSave(selected, (n, total) => WayfinderUI.progress(uri, "Saving transitions", n + " / " + total, total ? n / total * 100 : null));
+      await saveBatchFast(selected, "Saving transitions");
     }
     if (savedTotal > 0) {
-      say(`Verified ${savedTotal} custom transition${savedTotal === 1 ? "" : "s"}. Playlist order unchanged.`);
+      say(`Saved ${savedTotal} custom transition${savedTotal === 1 ? "" : "s"}. Playlist order unchanged.`);
     }
     return savedTotal;
   }

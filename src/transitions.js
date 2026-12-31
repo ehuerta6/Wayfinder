@@ -403,7 +403,7 @@ const WayfinderTransitions = (() => {
         Promise.resolve(promise).then((v) => doneGuard(resolve, v), (e) => doneGuard(reject, e));
       });
       const timeoutMs = opts.timeoutMs || 4500;
-      const workerCount = Math.min(opts.concurrency || 8, validRows.length);
+      const workerCount = Math.min(opts.concurrency || 12, validRows.length);
       let maxActive = workerCount;
       let active = 0;
       let cooldownUntil = 0;
@@ -420,16 +420,16 @@ const WayfinderTransitions = (() => {
           if (!queue.length) return;
           const now = Date.now();
           if (now < cooldownUntil) {
-            await wait(Math.min(200, cooldownUntil - now));
+            await wait(Math.min(150, cooldownUntil - now));
             continue;
           }
           if (active >= maxActive) {
-            await wait(40);
+            await wait(15);
             continue;
           }
           const pickIdx = queue.findIndex((r) => !inFlight.has(r.index - 1) && !inFlight.has(r.index) && !inFlight.has(r.index + 1));
           if (pickIdx < 0) {
-            await wait(20);
+            await wait(10);
             continue;
           }
           const [row] = queue.splice(pickIdx, 1);
