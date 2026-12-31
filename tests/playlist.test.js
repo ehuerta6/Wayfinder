@@ -6,6 +6,8 @@ const source = buildSync({
   stdin: {
     contents: `
       import WayfinderTransitions from "./src/transitions.js";
+      import WayfinderSort from "./src/sort.js";
+      import WayfinderDedupe from "./src/dedupe.js";
       import WayfinderFilter from "./src/filter.js";
       import WayfinderCrawlerAdapter from "./src/crawler-adapter.js";
       import { createUI } from "./src/ui/index.js";
@@ -27,6 +29,8 @@ const source = buildSync({
         WayfinderCrawlerAdapter,
         WayfinderTransitions,
         WayfinderFilter,
+        WayfinderSort,
+        WayfinderDedupe,
         WayfinderUI,
         WayfinderPlaylist,
       });
@@ -737,23 +741,17 @@ function filterPreview(c, existing, confirm = true) {
   c.items.forEach((row, i) => {
     row.bpm = [88, 110, null, 88][i];
   });
-  c.onDialog = (dialog) => {
-    const flatten = (el) => [el, ...el.children.flatMap(flatten)];
-    const nodes = flatten(dialog);
-    const field = nodes.find((el) => el.attrs["aria-label"] === "BPM max");
-    field.value = "95";
-    field.oninput();
-    const target = nodes.find((el) => el.tag === "select");
-    target.value = existing ? "existing" : "copy";
-    target.onchange();
-    const review = nodes.find((el) => el.textContent === "Review");
-    expect(review.disabled).toBe(false);
-    review.onclick();
-    expect(review.textContent).toBe(existing ? "Remove 1" : "Create copy");
-    if (confirm) review.onclick();
-    else dialog.close();
-  };
-  return c.menu.find((el) => el.label === "Filter playlist").click([uri]);
+  c.window.ui.customFilterModal = async (_, classified) => ({
+    classified,
+    rules: { maxBpm: 95 },
+    existing,
+    destination: existing ? "existing" : "copy",
+    name: "Filtered — <Shared>",
+    sortMetric: "original",
+    sortDir: "asc"
+  });
+  c.window.ui.reviewRemoval = async () => confirm;
+  return c.menu.find((el) => el.label === "Custom Filter").click([uri]);
 }
 test("filter copy accepts a read-only source, retains duplicates and excludes unknown BPM", async () => {
   const c = createClient();
@@ -903,4 +901,27 @@ test("crawler modal default playlist name uses Wayfinder branding instead of DJ 
   };
   await c.window.ui.crawlerModal([{ type: "playlist", uri, name: "Late Night" }]);
   expect(defaultName).toBe("Wayfinder — Late Night");
+});
+
+test("custom filter applies a sorted subset by occurrence and leaves unknown entries intact", async () => {
+  const c = createClient();
+  const before = c.items.slice();
+  c.items.forEach((t, i) => { t.bpm = [95, 155, null, 80][i]; });
+  c.window.ui.customFilterModal = async (_, classified) => ({
+    classified, rules: { maxBpm: 110 }, existing: true, sortMetric: "bpm", sortDir: "asc"
+  });
+  c.window.ui.reviewRemoval = async () => true;
+  await c.menu.find((el) => el.label === "Custom Filter").click([uri]);
+  expect(c.items).toEqual([before[3], before[2], before[0]]);
+});
+test("dedupe aborts when permission is lost during review", async () => {
+  const c = createClient();
+  c.window.ui.dedupeModal = async (_, tracks) => ({ destination: "existing", keep: tracks.slice(1), remove: [tracks[0]] });
+  c.window.ui.reviewRemoval = async () => {
+    c.meta.canEditItems = false;
+    return true;
+  };
+  await c.menu.find((el) => el.label === "Duplicate Tracks Manager").click([uri]);
+  expect(c.items).toHaveLength(4);
+  expect(c.notices.join(" ")).toContain("permission");
 });

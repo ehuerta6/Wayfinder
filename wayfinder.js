@@ -1,28 +1,5 @@
 // Wayfinder v1.2.0 for Spicetify — https://github.com/ehuerta6/Wayfinder
 // Discover music from songs, artists and playlists, filter tracks, build harmonic mixes and tune transitions in Spotify with Spicetify.
-/*
-MIT License
-
-Copyright (c) 2026 Sergey Shima
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-*/
 (() => {
   var __create = Object.create;
   var __defProp = Object.defineProperty;
@@ -843,6 +820,36 @@ SOFTWARE.
           pop_vocal: "Pop / Vocal",
           balanced: "Balanced"
         };
+        function filterVibeScores(f) {
+          if (!Number.isFinite(f.energy) || !Number.isFinite(f.valence)) return null;
+          const getMatch = (val, ideal, weight) => Math.max(0, 1 - Math.abs(val - ideal)) * weight;
+          const nE = f.energy;
+          const nD = f.danceability || 0;
+          const nA = f.acousticness || 0;
+          const nI = f.instrumentalness || 0;
+          const nV = f.valence || 0;
+          const nS = f.speechiness || 0;
+          const tRaw = f.bpm || 120;
+          const nT = Math.max(0, Math.min(1, (tRaw - 60) / 120));
+          const scores = {
+            workout: (getMatch(nE, 0.9, 0.45) + getMatch(nT, 0.8, 0.25) + getMatch(nD, 0.7, 0.2) + getMatch(nA, 0, 0.1)) * (nE > 0.65 && nD > 0.4 && nA < 0.25 ? 1 : 0.1),
+            party: (getMatch(nV, 0.8, 0.3) + getMatch(nE, 0.8, 0.3) + getMatch(nD, 0.8, 0.3) + getMatch(nA, 0, 0.1)) * (nE > 0.55 && nD > 0.6 && nA < 0.3 ? 1 : 0.1),
+            focus: (getMatch(nI, 0.8, 0.5) + getMatch(nA, 0.7, 0.3) + getMatch(nE, 0.2, 0.2)) * (nE < 0.55 && nS < 0.15 && (nI > 0.3 || nA > 0.8 && nE < 0.25) ? 1 : 0.1),
+            chill: (getMatch(nA, 0.7, 0.4) + getMatch(nE, 0.3, 0.3) + getMatch(nV, 0.5, 0.2) + getMatch(nD, 0.4, 0.1)) * (nE < 0.65 && nD < 0.85 && tRaw < 160 ? 1 : 0.1),
+            drive: (getMatch(nE, 0.55, 0.3) + getMatch(nD, 0.6, 0.3) + getMatch(nV, 0.4, 0.2) + getMatch(nA, 0.1, 0.2)) * (nE >= 0.3 && nE < 0.8 && nD <= 0.75 && nV <= 0.55 ? 1 : 0.1),
+            morning: (getMatch(nA, 0.6, 0.3) + getMatch(nV, 0.7, 0.3) + getMatch(nE, 0.4, 0.3) + getMatch(nD, 0.5, 0.1)) * (nE < 0.65 && nV > 0.45 && nS < 0.15 ? 1 : 0.1),
+            gaming: (getMatch(nE, 0.85, 0.35) + getMatch(nI, 0.5, 0.25) + getMatch(nT, 0.7, 0.2) + getMatch(nV, 0.3, 0.2)) * (nE > 0.65 && nA < 0.25 && nV < 0.75 ? 1 : 0.1),
+            rainy: (getMatch(nV, 0.2, 0.4) + getMatch(nA, 0.8, 0.3) + getMatch(nE, 0.2, 0.3)) * (nE < 0.55 && nV < 0.55 && nD < 0.65 ? 1 : 0.1),
+            pregame: (getMatch(nE, 0.85, 0.35) + getMatch(nV, 0.65, 0.25) + getMatch(nD, 0.7, 0.2) + getMatch(nT, 0.7, 0.15) + getMatch(nA, 0, 0.05)) * (nE > 0.65 && nD > 0.45 && nA < 0.25 ? 1 : 0.1)
+          };
+          const validScores = {};
+          for (const [vibe, score] of Object.entries(scores)) {
+            if (score >= 0.4) {
+              validScores[vibe] = score;
+            }
+          }
+          return validScores;
+        }
         function classifyTrackVibe(t) {
           const x = {
             bpm: validBpm(t.bpm) ? t.bpm : null,
@@ -3068,6 +3075,7 @@ SOFTWARE.
           ARC_PRESETS,
           VIBE_ARCHETYPES,
           classifyTrackVibe,
+          filterVibeScores,
           analyzePlaylist,
           baseTitle,
           clusterPockets,
@@ -5544,7 +5552,7 @@ SOFTWARE.
               Promise.resolve(promise).then((v) => doneGuard(resolve, v), (e) => doneGuard(reject, e));
             });
             const timeoutMs = opts.timeoutMs || 4500;
-            const workerCount = Math.min(opts.concurrency || 8, validRows.length);
+            const workerCount = Math.min(opts.concurrency || 12, validRows.length);
             let maxActive = workerCount;
             let active = 0;
             let cooldownUntil = 0;
@@ -5561,16 +5569,16 @@ SOFTWARE.
                 if (!queue.length) return;
                 const now = Date.now();
                 if (now < cooldownUntil) {
-                  await wait(Math.min(200, cooldownUntil - now));
+                  await wait(Math.min(150, cooldownUntil - now));
                   continue;
                 }
                 if (active >= maxActive) {
-                  await wait(40);
+                  await wait(15);
                   continue;
                 }
                 const pickIdx = queue.findIndex((r) => !inFlight.has(r.index - 1) && !inFlight.has(r.index) && !inFlight.has(r.index + 1));
                 if (pickIdx < 0) {
-                  await wait(20);
+                  await wait(10);
                   continue;
                 }
                 const [row] = queue.splice(pickIdx, 1);
@@ -5658,11 +5666,122 @@ SOFTWARE.
   var require_filter = __commonJS({
     "src/filter.js"(exports, module) {
       var WayfinderFilter3 = /* @__PURE__ */ (() => {
+        const PRESETS_KEY = "wayfinder-filter-presets-v1";
         const labels = (values) => [...new Set((values || []).filter((x) => typeof x === "string").map((x) => x.trim().toLowerCase()).filter(Boolean))];
         const supported = (t) => (t.type == null || t.type === "track") && /^spotify:track:[a-zA-Z0-9]+$/.test(t.uri) && !t.isLocal && !t.is_local;
         const unit = (x) => Number.isFinite(x) && x >= 0 && x <= 1;
         const positive = (x) => Number.isFinite(x) && x > 0;
+        const nonNeg = (x) => Number.isFinite(x) && x >= 0;
         const year = (x) => Number.isInteger(x) && x >= 1e3 && x <= 9999;
+        const pop = (x) => Number.isFinite(x) && x >= 0 && x <= 100;
+        const LANGUAGE_LABELS = {
+          en: "English",
+          es: "Spanish",
+          pt: "Portuguese",
+          fr: "French",
+          de: "German",
+          it: "Italian",
+          ja: "Japanese",
+          ko: "Korean",
+          zh: "Chinese",
+          ru: "Russian",
+          ar: "Arabic",
+          instrumental: "Instrumental"
+        };
+        const LANG_STOP = {
+          es: /\b(el|la|los|las|de|del|que|por|para|con|sin|como|pero|más|cuando|donde|todo|nada|noche|vida|amor|corazón|siempre|nunca|quiero|eres|estoy|contigo|mi|tu|te|me|nos|muy|aquí|ya)\b/i,
+          pt: /\b(não|você|vocês|para|com|sem|mais|tudo|nada|noite|vida|coração|sempre|nunca|quero|saudade|meu|minha|seu|sua|também|então|agora|aqui|ainda|onde|quem)\b/i,
+          fr: /\b(le|la|les|des|du|une|pour|avec|sans|mais|plus|toujours|jamais|nuit|vie|amour|coeur|je|tu|nous|vous|mon|ton|dans|sur|est|suis|tout|rien|comme)\b/i,
+          de: /\b(der|die|das|und|ich|du|wir|nicht|mit|für|auf|ein|eine|mein|dein|liebe|nacht|leben|immer|alles|nichts|aber|auch|noch|schon)\b/i,
+          it: /\b(il|lo|la|gli|del|della|che|per|con|senza|più|tutto|niente|notte|vita|amore|cuore|sempre|mai|sono|sei|mio|tuo|nel|nella|quando|dove)\b/i,
+          en: /\b(the|and|you|your|me|my|love|night|life|heart|never|always|want|need|don't|can't|won't|with|without|from|this|that|what|when|where|all|out|down|back|just|like|know|feel|time)\b/i
+        };
+        const NOISE_GENRE_RX = /^(seen live|favorites?|favourite|my |awesome|good|great|best|loved|spotify|albums? i own|under 2000 listeners|\d{2,4}s?)$|^(male|female) vocalists?$/i;
+        const GENRE_GROUPS = [
+          [/\b(hip hop|hip-hop|rap|trap|drill|boom bap|grime|phonk)\b/, "hip hop / rap"],
+          [/\b(electro house|deep house|tech house|progressive house|future house|tropical house|slap house|acid house|house)\b/, "house"],
+          [/\b(techno|minimal techno|melodic techno|hard techno|acid techno)\b/, "techno"],
+          [/\b(dubstep|brostep|riddim|drum and bass|dnb|jungle|breakbeat|uk garage|garage|bass)\b/, "bass / dnb"],
+          [/\b(edm|electronic|electropop|electro|dance|club|big room|trance|psytrance|hardstyle|synthwave)\b/, "electronic / dance"],
+          [/\b(reggaeton|latin|urbano|bachata|salsa|cumbia|corrido|banda|norteño|merengue|dembow)\b/, "latin"],
+          [/\b(r&b|rnb|neo soul|soul|funk|motown|urban contemporary)\b/, "r&b / soul"],
+          [/\b(indie rock|alt rock|alternative rock|classic rock|hard rock|punk|pop punk|grunge|post-punk|garage rock|rock)\b/, "rock / alt"],
+          [/\b(metal|heavy metal|death metal|black metal|metalcore|nu metal|thrash)\b/, "metal"],
+          [/\b(indie pop|synthpop|dream pop|art pop|dance pop|k-pop|j-pop|teen pop|pop)\b/, "pop"],
+          [/\b(indie folk|folk|americana|singer-songwriter|acoustic|country)\b/, "folk / country"],
+          [/\b(jazz|bossa nova|swing|bebop|blues)\b/, "jazz / blues"],
+          [/\b(classical|orchestral|piano|soundtrack|score|ambient|lo-fi|lofi)\b/, "ambient / classical"],
+          [/\b(reggae|dancehall|dub|ska|afrobeat|afrobeats|amapiano)\b/, "reggae / afrobeats"],
+          [/\b(disco|nu-disco|boogie)\b/, "disco"]
+        ];
+        function isNoiseGenre(tag) {
+          const s = String(tag || "").trim().toLowerCase();
+          return !s || s.length < 2 || NOISE_GENRE_RX.test(s);
+        }
+        function groupGenre(tag) {
+          const s = String(tag || "").trim().toLowerCase();
+          for (const [rx, family] of GENRE_GROUPS) if (rx instanceof RegExp && rx.test(s)) return family;
+          return s;
+        }
+        function detectTrackVersions(track) {
+          const hay = [track?.title, track?.albumName].filter(Boolean).join(" ").toLowerCase();
+          return {
+            live: /\b(live|en vivo|unplugged|concert|session|mtv unplugged)\b/.test(hay),
+            remix: /\b(remix|rmx|club mix|extended mix|vip mix|edit|bootleg|rework|dub mix|sped up|slowed)\b/.test(hay),
+            acoustic: /\b(acoustic|acústic[oa]|stripped|unplugged)\b/.test(hay),
+            instrumental: /\b(instrumental|karaoke|beat version)\b/.test(hay) || Number.isFinite(track?.instrumentalness) && track.instrumentalness >= 0.8
+          };
+        }
+        function releaseCategory(track) {
+          const t = String(track?.albumType || "").toLowerCase();
+          if (t === "compilation") return "compilation";
+          if (t === "ep") return "ep";
+          if (t === "single") {
+            if (track.albumTrackCount >= 4 && track.albumTrackCount <= 6 || /\bep\b/i.test(track?.albumName || "")) return "ep";
+            return "single";
+          }
+          if (/\b(greatest hits|best of|anthology|collection|compilation|soundtrack)\b/i.test(track?.albumName || "")) return "compilation";
+          return "album";
+        }
+        function harmonicNeighbors(camStr) {
+          const m = /^(\d{1,2})([AB])$/i.exec(String(camStr || "").trim());
+          if (!m) return [];
+          const n = Number(m[1]);
+          const l = m[2].toUpperCase();
+          if (n < 1 || n > 12) return [];
+          const prev = n === 1 ? 12 : n - 1;
+          const next = n === 12 ? 1 : n + 1;
+          const opp = l === "A" ? "B" : "A";
+          return [`${n}${l}`, `${prev}${l}`, `${next}${l}`, `${n}${opp}`];
+        }
+        function camCode(track) {
+          if (!track?.cam || !track.cam.n || !track.cam.l) return null;
+          return `${track.cam.n}${String(track.cam.l).toUpperCase()}`;
+        }
+        function detectLanguage(track) {
+          if (Number.isFinite(track?.instrumentalness) && track.instrumentalness >= 0.8) return "instrumental";
+          const text = [track?.title, track?.albumName].filter(Boolean).join(" ").trim();
+          if (!text) return null;
+          if (/[\u3040-\u30ff]/.test(text)) return "ja";
+          if (/[\uac00-\ud7af]/.test(text)) return "ko";
+          if (/[\u4e00-\u9fff]/.test(text)) return "zh";
+          if (/[\u0400-\u04ff]/.test(text)) return "ru";
+          if (/[\u0600-\u06ff]/.test(text)) return "ar";
+          if (/[ñ¿¡áéíóú]/i.test(text) && !/[ãõç]/i.test(text)) return "es";
+          if (/[ãõç]/i.test(text)) return "pt";
+          if (/[äöüß]/i.test(text)) return "de";
+          if (/[àâçéèêëîïôùûüÿœ]/i.test(text) && LANG_STOP.fr.test(text)) return "fr";
+          let best = null, bestHits = 0;
+          for (const [lang, rx] of Object.entries(LANG_STOP)) {
+            const m = text.match(new RegExp(rx.source, "gi"));
+            const hits = m ? m.length : 0;
+            if (hits > bestHits) {
+              bestHits = hits;
+              best = lang;
+            }
+          }
+          return best;
+        }
         function classify(tracks, Core) {
           return tracks.map((t) => {
             const features = {};
@@ -5670,41 +5789,333 @@ SOFTWARE.
               if (unit(t[key])) features[key] = t[key];
             if (positive(t.bpm)) features.bpm = t.bpm;
             if (positive(t.durationMs)) features.durationMs = t.durationMs;
+            const v = supported(t) ? Core.classifyTrackVibe(features) : null;
             return {
               ...t,
               genres: labels(t.genres),
-              vibe: supported(t) ? Core.classifyTrackVibe(features)?.top ?? null : null
+              vibe: v?.top ?? null,
+              vibeScores: v?.scores ?? null,
+              language: t.language ?? detectLanguage(t),
+              versions: t.versions ?? detectTrackVersions(t),
+              releaseCategory: t.releaseCategory ?? releaseCategory(t)
             };
           });
         }
+        function matchesVibe(track, vibes, strictness = "balanced") {
+          if (!vibes.size) return true;
+          if (track.filterScores !== void 0) {
+            if (!track.filterScores) return null;
+            const threshold = strictness === "strict" ? 0.8 : strictness === "broad" ? 0.4 : 0.6;
+            return [...vibes].some((id) => track.filterScores[id] >= threshold);
+          }
+          if (!track.vibe) return null;
+          if (strictness === "strict") {
+            if (!vibes.has(track.vibe)) return false;
+            const s = track.vibeScores?.[track.vibe];
+            return s == null ? true : s >= 0.42;
+          }
+          if (strictness === "broad") {
+            if (vibes.has(track.vibe)) return true;
+            if (track.vibeScores) {
+              for (const id of vibes) {
+                if ((track.vibeScores[id] || 0) >= 0.18) return true;
+              }
+            }
+            return false;
+          }
+          return vibes.has(track.vibe);
+        }
+        function applyVibeMixer(matches, vibeMixer, mixerLimit) {
+          const entries = Object.entries(vibeMixer || {}).filter(([, pct]) => Number.isFinite(pct) && pct > 0);
+          if (!entries.length) return matches;
+          const totalPct = entries.reduce((sum, [, p]) => sum + p, 0);
+          const byVibe = new Map(entries.map(([id]) => [id, []]));
+          for (const t of matches) {
+            let bestId = null, bestScore = -1;
+            for (const [id] of entries) {
+              const s = t.filterScores ? t.filterScores[id] || 0 : t.vibeScores?.[id] ?? (t.vibe === id ? 1 : 0);
+              if (s > bestScore) {
+                bestScore = s;
+                bestId = id;
+              }
+            }
+            if (bestId && bestScore >= 0.12) byVibe.get(bestId).push({ track: t, score: bestScore });
+          }
+          for (const list of byVibe.values()) list.sort((a, b) => b.score - a.score);
+          const maxFeasible = Math.min(
+            mixerLimit > 0 ? mixerLimit : matches.length,
+            Math.floor(Math.min(...entries.map(([id, pct]) => {
+              const share = pct / totalPct;
+              const avail = byVibe.get(id).length;
+              return share > 0 ? avail / share : Infinity;
+            })) || matches.length)
+          );
+          const targetTotal = Math.max(1, Math.min(matches.length, mixerLimit > 0 ? mixerLimit : maxFeasible || matches.length));
+          const out = [];
+          const counts = new Map(entries.map(([id]) => [id, 0]));
+          while (out.length < targetTotal) {
+            let next = null, deficit = -Infinity;
+            for (const [id, pct] of entries) {
+              const used = counts.get(id);
+              if (used >= byVibe.get(id).length) continue;
+              const gap = (out.length + 1) * pct / totalPct - used;
+              if (gap > deficit) {
+                deficit = gap;
+                next = id;
+              }
+            }
+            if (!next) break;
+            const index = counts.get(next);
+            out.push(byVibe.get(next)[index].track);
+            counts.set(next, index + 1);
+          }
+          return out;
+        }
+        function escapeRx(s) {
+          return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        }
+        function kwMatches(hay, kw, wholeWord) {
+          if (!hay || !kw) return false;
+          if (!wholeWord) return hay.includes(kw);
+          return new RegExp(`\\b${escapeRx(kw)}\\b`, "i").test(hay);
+        }
+        function parseIsoMs(s) {
+          if (!s || typeof s !== "string") return null;
+          const ms = Date.parse(s.length === 4 ? `${s}-01-01` : s.length === 7 ? `${s}-01` : s);
+          return Number.isFinite(ms) ? ms : null;
+        }
         function evaluate(tracks, filters = {}) {
-          const vibes = new Set(labels(filters.vibes)), genres = new Set(labels(filters.genres));
+          const vibes = new Set(labels(filters.vibes ?? Object.keys(filters.vibeMixer || {})));
+          const groupSimilar = Boolean(filters.groupSimilarGenres);
+          const filterNoise = Boolean(filters.filterNoiseTags);
+          const normGenreList = (list) => {
+            let arr = labels(list);
+            if (filterNoise) arr = arr.filter((g) => !isNoiseGenre(g));
+            if (groupSimilar) arr = [...new Set(arr.map(groupGenre))];
+            return arr;
+          };
+          const genres = new Set(groupSimilar ? labels(filters.genres).map(groupGenre) : labels(filters.genres));
+          const excludeGenres = new Set(groupSimilar ? labels(filters.excludeGenres).map(groupGenre) : labels(filters.excludeGenres));
+          const languages = new Set(labels(filters.languages));
+          const excludeLanguages = new Set(labels(filters.excludeLanguages));
+          const keywords = labels(filters.keywords);
+          const excludeKeywords = labels(filters.excludeKeywords);
+          const artistKeywords = labels(filters.artistKeywords);
+          const kwMode = filters.keywordMode || null;
+          const kwWholeWord = Boolean(filters.keywordWholeWord);
+          const kwTitle = filters.keywordMatchTitle !== false;
+          const kwAlbum = filters.keywordMatchAlbum !== false;
+          const strictness = filters.vibeStrictness || "balanced";
+          const genreMatchAll = Boolean(filters.genreMatchAll);
+          const explicitMode = filters.explicit || "any";
+          const likedMode = filters.liked || "any";
+          const versions = filters.versions || null;
+          const releaseTypes = Array.isArray(filters.releaseTypes) && filters.releaseTypes.length ? new Set(labels(filters.releaseTypes)) : null;
+          const camelotRaw = (filters.camelotKeys || []).map((k) => String(k).toUpperCase()).filter(Boolean);
+          const camelotSet = new Set(
+            filters.harmonicKeys ? camelotRaw.flatMap(harmonicNeighbors) : camelotRaw
+          );
+          const minRelMs = parseIsoMs(filters.minReleaseDate);
+          const maxRelMs = parseIsoMs(filters.maxReleaseDate);
+          const minAddMs = parseIsoMs(filters.minAddedAt);
+          const maxAddMs = parseIsoMs(filters.maxAddedAt);
           const bounds = [
             ["bpm", filters.minBpm, filters.maxBpm, positive],
             ["year", filters.minYear, filters.maxYear, year],
-            ["energy", filters.minEnergy, filters.maxEnergy, unit]
+            ["energy", filters.minEnergy, filters.maxEnergy, unit],
+            ["danceability", filters.minDanceability, filters.maxDanceability, unit],
+            ["valence", filters.minValence, filters.maxValence, unit],
+            ["acousticness", filters.minAcousticness, filters.maxAcousticness, unit],
+            ["instrumentalness", filters.minInstrumentalness, filters.maxInstrumentalness, unit],
+            ["speechiness", filters.minSpeechiness, filters.maxSpeechiness, unit],
+            ["popularity", filters.minPopularity, filters.maxPopularity, pop],
+            ["playcount", filters.minPlaycount, filters.maxPlaycount, nonNeg],
+            ["durationSec", filters.minDurationSec, filters.maxDurationSec, positive]
           ].filter(([, min, max]) => min != null || max != null);
           for (const [field, min, max, valid] of bounds) {
             if (min != null && !valid(min) || max != null && !valid(max) || min != null && max != null && min > max) throw Error("Invalid " + field + " range");
           }
+          const excluded = new Set(filters.excludedUids || []);
           const keep = [], remove = [], unknown = [];
           for (const t of tracks) {
             let missing = !supported(t), matches = true;
-            if (vibes.size && !t.vibe) missing = true;
-            else if (vibes.size && !vibes.has(t.vibe)) matches = false;
-            if (genres.size && !t.genres?.some((g) => genres.has(g))) {
-              if (!t.genres?.length || t.genresIncomplete) missing = true;
-              else matches = false;
+            const vm = matchesVibe(t, vibes, strictness);
+            if (vm === null) missing = true;
+            else if (vm === false) matches = false;
+            if (genres.size || excludeGenres.size) {
+              const gList = normGenreList(t.genres || []);
+              if (genres.size) {
+                const ok = genreMatchAll ? [...genres].every((g) => gList.includes(g)) : gList.some((g) => genres.has(g));
+                if (!ok) {
+                  if (!gList.length || t.genresIncomplete) missing = true;
+                  else matches = false;
+                }
+              }
+              if (excludeGenres.size && gList.some((g) => excludeGenres.has(g))) {
+                matches = false;
+              }
+            }
+            if (languages.size) {
+              if (!t.language) missing = true;
+              else if (!languages.has(t.language)) matches = false;
+            }
+            if (excludeLanguages.size && t.language && excludeLanguages.has(t.language)) {
+              matches = false;
+            }
+            if (explicitMode !== "any" && typeof t.explicit !== "boolean") missing = true;
+            if (explicitMode === "only" && !t.explicit) matches = false;
+            if ((explicitMode === "clean" || explicitMode === "exclude") && t.explicit) matches = false;
+            if (filters.removeUnavailable && t.unavailable) matches = false;
+            if (filters.followed && filters.followed !== "any") {
+              const flags = t.followed || [];
+              const main = filters.followed === "main";
+              const known = main ? typeof flags[0] === "boolean" : flags.includes(true) || flags.length > 0 && flags.every((flag) => flag === false);
+              if (!known) missing = true;
+              else if (main ? !flags[0] : flags.includes(true) === (filters.followed === "exclude")) matches = false;
+            }
+            if (likedMode !== "any") {
+              if (typeof t.isLiked !== "boolean") missing = true;
+              else if (likedMode === "only" && !t.isLiked) matches = false;
+              else if (likedMode === "exclude" && t.isLiked) matches = false;
+            }
+            if (versions) {
+              const v = t.versions || detectTrackVersions(t);
+              for (const k of ["live", "remix", "acoustic", "instrumental"]) {
+                const rule = versions[k];
+                if (rule === "only" && !v[k]) matches = false;
+                if (rule === "exclude" && v[k]) matches = false;
+              }
+            }
+            if (releaseTypes) {
+              const cat = t.releaseCategory || releaseCategory(t);
+              if (!releaseTypes.has(cat)) matches = false;
+            }
+            if (camelotSet.size) {
+              const c = camCode(t);
+              if (!c) missing = true;
+              else if (!camelotSet.has(c)) matches = false;
+            }
+            if (keywords.length || excludeKeywords.length) {
+              const parts = [];
+              if (kwTitle) parts.push(t.title);
+              if (kwAlbum) parts.push(t.albumName || t.album);
+              if (!kwMode) parts.push(...t.artists || []);
+              const hay = parts.filter(Boolean).join(" ").toLowerCase();
+              if (kwMode === "exclude") {
+                if (keywords.length && keywords.some((kw) => kwMatches(hay, kw, kwWholeWord))) matches = false;
+              } else if (kwMode === "keep") {
+                if (keywords.length && !keywords.some((kw) => kwMatches(hay, kw, kwWholeWord))) matches = false;
+              } else {
+                if (keywords.length && !keywords.some((kw) => kwMatches(hay, kw, kwWholeWord))) matches = false;
+                if (excludeKeywords.length && excludeKeywords.some((kw) => kwMatches(hay, kw, kwWholeWord))) matches = false;
+              }
+            }
+            if (artistKeywords.length) {
+              const artHay = (t.artists || []).join(" ").toLowerCase();
+              const hit = artistKeywords.some((kw) => kwMatches(artHay, kw, kwWholeWord));
+              if (kwMode === "exclude" && hit) matches = false;
+              if (kwMode !== "exclude" && !hit) matches = false;
+            }
+            if (minRelMs != null || maxRelMs != null) {
+              const rMs = parseIsoMs(t.releaseDate || (t.year ? `${t.year}-01-01` : ""));
+              if (rMs == null) missing = true;
+              else if (minRelMs != null && rMs < minRelMs || maxRelMs != null && rMs > maxRelMs) matches = false;
+            }
+            if (minAddMs != null || maxAddMs != null) {
+              const aMs = parseIsoMs(t.addedAt || "");
+              if (aMs == null) missing = true;
+              else if (minAddMs != null && aMs < minAddMs || maxAddMs != null && aMs > maxAddMs) matches = false;
             }
             for (const [field, min, max, valid] of bounds) {
-              const x = t[field];
+              const x = field === "durationSec" ? Number.isFinite(t.durationMs) ? t.durationMs / 1e3 : null : t[field];
               if (!valid(x)) missing = true;
               else if (min != null && x < min || max != null && x > max) matches = false;
             }
             if (missing) unknown.push(t);
-            (missing || matches ? keep : remove).push(t);
+            (missing || matches && !excluded.has(t.uid) ? keep : remove).push(t);
           }
-          return { keep, remove, unknown };
+          let finalKeep = keep;
+          let finalRemove = remove;
+          const unknownSet = new Set(unknown.map((t) => t.uid));
+          if (filters.quickRemoveDuplicates) {
+            const seen = /* @__PURE__ */ new Set();
+            const nextKeep = [];
+            const nextRemove = finalRemove.slice();
+            for (const t of finalKeep) {
+              if (unknownSet.has(t.uid)) {
+                nextKeep.push(t);
+                continue;
+              }
+              const key = t.uri;
+              if (seen.has(key)) nextRemove.push(t);
+              else {
+                seen.add(key);
+                nextKeep.push(t);
+              }
+            }
+            finalKeep = nextKeep;
+            finalRemove = nextRemove;
+          }
+          if (filters.quickOnePerArtist) {
+            const best = /* @__PURE__ */ new Map();
+            const artist = (t) => t.artistIds?.[0] || t.artists?.[0]?.toLowerCase();
+            for (const t of finalKeep) {
+              const id = artist(t);
+              if (!id || unknownSet.has(t.uid)) continue;
+              const prev = best.get(id);
+              if (!prev || (t.playcount ?? -1) > (prev.playcount ?? -1) || t.playcount === prev.playcount && (t.popularity ?? -1) > (prev.popularity ?? -1)) best.set(id, t);
+            }
+            const nextKeep = [];
+            const nextRemove = finalRemove.slice();
+            for (const t of finalKeep) {
+              const winner = best.get(artist(t));
+              if (winner && t !== winner && !unknownSet.has(t.uid)) nextRemove.push(t);
+              else nextKeep.push(t);
+            }
+            finalKeep = nextKeep;
+            finalRemove = nextRemove;
+          }
+          const mixerEntries = Object.entries(filters.vibeMixer || {}).filter(([, pct]) => Number.isFinite(pct) && pct > 0);
+          if (mixerEntries.length) {
+            const matched = finalKeep.filter((t) => !unknownSet.has(t.uid));
+            const blended = applyVibeMixer(matched, filters.vibeMixer, filters.mixerLimit);
+            const blendedUids = new Set(blended.map((t) => t.uid));
+            const mixedKeep = [];
+            const mixedRemove = finalRemove.slice();
+            for (const t of finalKeep) {
+              if (unknownSet.has(t.uid) || blendedUids.has(t.uid)) mixedKeep.push(t);
+              else mixedRemove.push(t);
+            }
+            return { keep: mixedKeep, remove: mixedRemove, unknown };
+          }
+          return { keep: finalKeep, remove: finalRemove, unknown };
+        }
+        function loadPresets() {
+          try {
+            const raw = JSON.parse(localStorage.getItem(PRESETS_KEY) || "[]");
+            return Array.isArray(raw) ? raw.filter((p) => p && typeof p.name === "string" && p.rules) : [];
+          } catch {
+            return [];
+          }
+        }
+        function savePreset(name, rules) {
+          const clean = String(name || "").trim();
+          if (!clean) return loadPresets();
+          const list = loadPresets().filter((p) => p.name.toLowerCase() !== clean.toLowerCase());
+          list.unshift({ name: clean, rules });
+          try {
+            localStorage.setItem(PRESETS_KEY, JSON.stringify(list.slice(0, 25)));
+          } catch {
+          }
+          return list.slice(0, 25);
+        }
+        function deletePreset(name) {
+          const list = loadPresets().filter((p) => p.name !== name);
+          try {
+            localStorage.setItem(PRESETS_KEY, JSON.stringify(list));
+          } catch {
+          }
+          return list;
         }
         const same = (a, b) => a.length === b.length && a.every((e, i) => e.uid === b[i].uid && e.uri === b[i].uri);
         async function removeVerified(uri, snapshot, remove, playlists, api) {
@@ -5733,9 +6144,467 @@ SOFTWARE.
             throw Error("Removal unconfirmed. Check Custom order before retrying. " + e.message);
           }
         }
-        return { classify, evaluate, removeVerified };
+        return {
+          LANGUAGE_LABELS,
+          isNoiseGenre,
+          groupGenre,
+          detectTrackVersions,
+          releaseCategory,
+          harmonicNeighbors,
+          detectLanguage,
+          classify,
+          evaluate,
+          loadPresets,
+          savePreset,
+          deletePreset,
+          removeVerified
+        };
       })();
       if (typeof module !== "undefined") module.exports = WayfinderFilter3;
+    }
+  });
+
+  // src/sort.js
+  var require_sort = __commonJS({
+    "src/sort.js"(exports, module) {
+      var WayfinderSort3 = /* @__PURE__ */ (() => {
+        const num = (x) => typeof x === "number" && Number.isFinite(x);
+        const SORT_METRICS = [
+          { id: "playcount", label: "Global Play Count", defaultDir: "desc", needs: "playcount" },
+          { id: "popularity", label: "Popularity (0\u2013100)", defaultDir: "desc", needs: "popularity" },
+          { id: "monthlyListeners", label: "Monthly Listeners", defaultDir: "desc", needs: "monthlyListeners" },
+          { id: "releaseDate", label: "Release Date", defaultDir: "desc", needs: "releaseDate" },
+          { id: "trueReleaseDate", label: "Earliest Release in Playlist", defaultDir: "asc", needs: "trueReleaseDate" },
+          { id: "artistDate", label: "Artist & Date", defaultDir: "asc", needs: "releaseDate" },
+          { id: "liked", label: "Liked Status", defaultDir: "desc", needs: "liked" },
+          { id: "bpm", label: "BPM (Tempo)", defaultDir: "asc", needs: "audio" },
+          { id: "key", label: "Camelot Key", defaultDir: "asc", needs: "audio" },
+          { id: "energy", label: "Energy", defaultDir: "desc", needs: "audio" },
+          { id: "danceability", label: "Danceability", defaultDir: "desc", needs: "audio" },
+          { id: "valence", label: "Valence (Mood)", defaultDir: "desc", needs: "audio" },
+          { id: "acousticness", label: "Acousticness", defaultDir: "desc", needs: "audio" },
+          { id: "instrumentalness", label: "Instrumentalness", defaultDir: "desc", needs: "audio" },
+          { id: "speechiness", label: "Speechiness", defaultDir: "desc", needs: "audio" },
+          { id: "loudness", label: "Loudness (dB)", defaultDir: "desc", needs: "audio" },
+          { id: "energyWave", label: "Energy Wave", defaultDir: "asc", needs: "audio" },
+          { id: "albumColor", label: "Album Color", defaultDir: "asc", needs: "albumColor" },
+          { id: "duration", label: "Duration", defaultDir: "asc" },
+          { id: "title", label: "Track Name", defaultDir: "asc" },
+          { id: "artist", label: "Artist Name", defaultDir: "asc" },
+          { id: "addedAt", label: "Date Added", defaultDir: "desc" }
+        ];
+        function parseDateMs(raw, fallbackYear) {
+          if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+          if (typeof raw === "string" && raw.trim()) {
+            const s = raw.trim();
+            if (/^\d{4}$/.test(s)) return Date.UTC(Number(s), 0, 1);
+            if (/^\d{4}-\d{2}$/.test(s)) return Date.UTC(Number(s.slice(0, 4)), Number(s.slice(5, 7)) - 1, 1);
+            const t = Date.parse(s);
+            if (Number.isFinite(t)) return t;
+          }
+          if (Number.isInteger(fallbackYear) && fallbackYear > 1900 && fallbackYear < 2100) {
+            return Date.UTC(fallbackYear, 0, 1);
+          }
+          return null;
+        }
+        function camelotIndex(c) {
+          if (!c || !Number.isInteger(c.n)) return null;
+          return (c.n - 1) * 2 + (c.l === "B" ? 1 : 0);
+        }
+        function albumColorKey(c) {
+          if (!c || typeof c !== "object") return null;
+          if (num(c.s) && c.s < 0.12) return 1e3 + (num(c.l) ? c.l : 0.5);
+          return num(c.h) ? c.h * 360 + (num(c.l) ? c.l * 0.1 : 0) : null;
+        }
+        function metricValue(track, metric) {
+          switch (metric) {
+            case "liked":
+              return typeof track.isLiked === "boolean" ? Number(track.isLiked) : null;
+            case "playcount":
+              return num(track.playcount) ? track.playcount : null;
+            case "popularity":
+              return num(track.popularity) ? track.popularity : null;
+            case "monthlyListeners":
+              return num(track.monthlyListeners) ? track.monthlyListeners : null;
+            case "releaseDate":
+              return parseDateMs(track.releaseDate, track.year);
+            case "trueReleaseDate":
+              return parseDateMs(track.trueReleaseDate ?? track.releaseDate, track.trueReleaseYear ?? track.year);
+            case "bpm":
+              return num(track.bpm) && track.bpm > 0 ? track.bpm : null;
+            case "key":
+              return camelotIndex(track.cam);
+            case "energy":
+            case "danceability":
+            case "valence":
+            case "acousticness":
+            case "instrumentalness":
+            case "speechiness":
+            case "loudness":
+              return num(track[metric]) ? track[metric] : null;
+            case "albumColor":
+              return albumColorKey(track.albumColor);
+            case "duration":
+              return num(track.durationMs) && track.durationMs > 0 ? track.durationMs : null;
+            case "title":
+              return (track.title || "").trim().toLowerCase() || null;
+            case "artistDate":
+            case "artist":
+              return (track.artists?.[0] || "").trim().toLowerCase() || null;
+            case "addedAt":
+              return parseDateMs(track.addedAt, null);
+            default:
+              return null;
+          }
+        }
+        function energyWaveOrder(tracks, direction = "asc") {
+          const n = tracks.length;
+          const scored = [];
+          const missing = [];
+          for (let i = 0; i < n; i++) {
+            const t = tracks[i];
+            const e = num(t.energy) ? t.energy : num(t.danceability) ? t.danceability : null;
+            if (e == null) missing.push(i);
+            else scored.push({ i, e });
+          }
+          scored.sort((a, b) => a.e - b.e || a.i - b.i);
+          if (direction === "desc") scored.reverse();
+          const m = scored.length;
+          if (m <= 2) return { order: scored.map((x) => x.i).concat(missing), missingCount: missing.length };
+          const cycles = Math.max(1, Math.min(4, Math.round(m / 18)));
+          const slots = Array.from({ length: m }, (_, pos) => {
+            const u = m > 1 ? pos / (m - 1) : 0;
+            const wave = 0.5 - 0.5 * Math.cos(u * cycles * 2 * Math.PI);
+            return { pos, wave };
+          });
+          const slotsByWave = slots.slice().sort((a, b) => a.wave - b.wave || a.pos - b.pos);
+          const out = new Array(m);
+          for (let k = 0; k < m; k++) out[slotsByWave[k].pos] = scored[k].i;
+          return { order: out.concat(missing), missingCount: missing.length };
+        }
+        function sortOrder(tracks, { metric = "playcount", direction = null } = {}) {
+          const def = SORT_METRICS.find((m) => m.id === metric) || SORT_METRICS[0];
+          const dir = direction === "asc" || direction === "desc" ? direction : def.defaultDir;
+          if (def.id === "energyWave") return energyWaveOrder(tracks, dir);
+          const rows = tracks.map((t, i) => ({ i, v: metricValue(t, def.id) }));
+          const missingCount = rows.filter((r) => r.v == null).length;
+          const mult = dir === "desc" ? -1 : 1;
+          rows.sort((a, b) => {
+            if (a.v == null && b.v == null) return a.i - b.i;
+            if (a.v == null) return 1;
+            if (b.v == null) return -1;
+            if (typeof a.v === "string" && typeof b.v === "string") {
+              const cmp = a.v.localeCompare(b.v);
+              if (cmp) return cmp * mult;
+              if (metric === "artistDate") {
+                const x = metricValue(tracks[a.i], "releaseDate");
+                const y = metricValue(tracks[b.i], "releaseDate");
+                if (x !== y) return x == null ? 1 : y == null ? -1 : (x - y) * mult;
+              }
+              return a.i - b.i;
+            }
+            if (a.v !== b.v) return (a.v < b.v ? -1 : 1) * mult;
+            return a.i - b.i;
+          });
+          return { order: rows.map((r) => r.i), missingCount };
+        }
+        function makeRng(seed) {
+          let s = (Number.isInteger(seed) ? seed : Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0;
+          return () => {
+            s = s + 1831565813 >>> 0;
+            let t = Math.imul(s ^ s >>> 15, 1 | s);
+            t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+            return ((t ^ t >>> 14) >>> 0) / 4294967296;
+          };
+        }
+        function primaryArtist(t) {
+          const id = t.artistIds?.[0] || t.artists?.[0] || "";
+          return String(id).trim().toLowerCase();
+        }
+        function fisherYates(arr, rnd) {
+          const out = arr.slice();
+          for (let i = out.length - 1; i > 0; i--) {
+            const j = Math.floor(rnd() * (i + 1));
+            const tmp = out[i];
+            out[i] = out[j];
+            out[j] = tmp;
+          }
+          return out;
+        }
+        function artistSpacedShuffle(tracks, rnd) {
+          const n = tracks.length;
+          if (n <= 2) return fisherYates(tracks.map((_, i) => i), rnd);
+          const byArtist = /* @__PURE__ */ new Map();
+          for (let i = 0; i < n; i++) {
+            const a = primaryArtist(tracks[i]) || `__anon_${i}`;
+            if (!byArtist.has(a)) byArtist.set(a, []);
+            byArtist.get(a).push(i);
+          }
+          const groups = fisherYates([...byArtist.values()], rnd).sort((a, b) => b.length - a.length);
+          const order = new Array(n);
+          let slot = 0;
+          for (const group of groups) {
+            for (const index of fisherYates(group, rnd)) {
+              if (slot >= n) slot = 1;
+              order[slot] = index;
+              slot += 2;
+            }
+          }
+          return order;
+        }
+        function vibeFlowShuffle(tracks, rnd, Core) {
+          const n = tracks.length;
+          if (n <= 2) return artistSpacedShuffle(tracks, rnd);
+          const pool = tracks.map((_, i) => i);
+          const artists = tracks.map((t, i) => primaryArtist(t) || `__anon_${i}`);
+          const energies = tracks.map((t) => num(t.energy) ? t.energy : num(t.danceability) ? t.danceability : 0.5);
+          const start = Math.floor(rnd() * n);
+          pool[start] = pool.at(-1);
+          pool.pop();
+          const order = [start];
+          const lastArtist = /* @__PURE__ */ new Map([[artists[start], 0]]);
+          const cycles = Math.max(1, Math.min(4, Math.round(n / 20)));
+          while (pool.length) {
+            const pos = order.length;
+            const prevIdx = order[pos - 1];
+            const prev = tracks[prevIdx];
+            const u = n > 1 ? pos / (n - 1) : 0;
+            const targetE = 0.25 + 0.65 * (0.5 - 0.5 * Math.cos(u * cycles * 2 * Math.PI));
+            const sample = Math.min(40, pool.length);
+            let bestSlot = 0;
+            let bestCost = Infinity;
+            for (let slot = 0; slot < sample; slot++) {
+              const random = slot + Math.floor(rnd() * (pool.length - slot));
+              [pool[slot], pool[random]] = [pool[random], pool[slot]];
+              const idx = pool[slot];
+              const cur = tracks[idx];
+              const aGap = lastArtist.has(artists[idx]) ? pos - lastArtist.get(artists[idx]) : 99;
+              const artistPen = aGap === 1 ? 8 : aGap === 2 ? 2.5 : aGap <= 4 ? 0.8 : 0;
+              const energyCost = Math.abs(energies[idx] - targetE) * 1.8 + Math.abs(energies[idx] - energies[prevIdx]) * 1.1;
+              let bpmPen = 0;
+              if (num(prev.bpm) && prev.bpm > 0 && num(cur.bpm) && cur.bpm > 0) {
+                const pct = Core?.bpmDiffPct ? Core.bpmDiffPct(prev.bpm, cur.bpm).pct : Math.abs(cur.bpm - prev.bpm) / Math.max(prev.bpm, cur.bpm);
+                bpmPen = Math.min(3, (pct ?? 0) * 12);
+              }
+              const keyPen = Core?.keyCost && prev.cam && cur.cam ? Core.keyCost(prev.cam, cur.cam) * 0.65 : 0;
+              const cost = artistPen + energyCost + bpmPen + keyPen + rnd() * 0.35;
+              if (cost < bestCost) {
+                bestCost = cost;
+                bestSlot = slot;
+              }
+            }
+            const bestIdx = pool[bestSlot];
+            pool[bestSlot] = pool.at(-1);
+            pool.pop();
+            lastArtist.set(artists[bestIdx], pos);
+            order.push(bestIdx);
+          }
+          return order;
+        }
+        function smartShuffle(tracks, { mode = "artist", Core = null, seed = null } = {}) {
+          const rnd = makeRng(seed);
+          return mode === "vibe_flow" ? vibeFlowShuffle(tracks, rnd, Core) : artistSpacedShuffle(tracks, rnd);
+        }
+        function formatCompact(n) {
+          if (!num(n)) return "\u2014";
+          if (n >= 1e9) return (n / 1e9).toFixed(2) + "B";
+          if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+          if (n >= 1e3) return (n / 1e3).toFixed(1) + "K";
+          return String(Math.round(n));
+        }
+        function formatDuration(ms) {
+          if (!num(ms) || ms <= 0) return "\u2014";
+          const s = Math.round(ms / 1e3);
+          return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+        }
+        function formatMetricValue(track, metric, Core) {
+          switch (metric) {
+            case "playcount":
+              return num(track.playcount) ? formatCompact(track.playcount) + " plays" : "\u2014";
+            case "popularity":
+              return num(track.popularity) ? `${track.popularity}/100` : "\u2014";
+            case "monthlyListeners":
+              return num(track.monthlyListeners) ? formatCompact(track.monthlyListeners) + "/mo" : "\u2014";
+            case "releaseDate":
+              return track.releaseDate ? String(track.releaseDate).slice(0, 10) : track.year ? String(track.year) : "\u2014";
+            case "trueReleaseDate":
+              return track.trueReleaseDate ? String(track.trueReleaseDate).slice(0, 10) : track.trueReleaseYear ? String(track.trueReleaseYear) : track.year ? String(track.year) : "\u2014";
+            case "bpm":
+              return num(track.bpm) ? `${Math.round(track.bpm)} BPM` : "\u2014";
+            case "key":
+              return track.cam ? Core?.camStr ? Core.camStr(track.cam) : `${track.cam.n}${track.cam.l}` : "\u2014";
+            case "energy":
+            case "energyWave":
+            case "danceability":
+            case "valence":
+            case "acousticness":
+            case "instrumentalness":
+            case "speechiness": {
+              const key = metric === "energyWave" ? "energy" : metric;
+              return num(track[key]) ? `${Math.round(track[key] * 100)}%` : "\u2014";
+            }
+            case "loudness":
+              return num(track.loudness) ? `${track.loudness.toFixed(1)} dB` : "\u2014";
+            case "albumColor":
+              return track.albumColor?.hex || "\u2014";
+            case "duration":
+              return formatDuration(track.durationMs);
+            case "addedAt":
+              return track.addedAt ? String(track.addedAt).slice(0, 10) : "\u2014";
+            case "liked":
+              return track.isLiked == null ? "\u2014" : track.isLiked ? "Liked" : "Not liked";
+            case "artistDate":
+              return [track.artists?.[0], track.releaseDate || track.year].filter(Boolean).join(" \xB7 ");
+            case "artist":
+              return track.artists?.[0] || "\u2014";
+            default:
+              return track.title || "\u2014";
+          }
+        }
+        function needsFor(metric) {
+          const need = SORT_METRICS.find((m) => m.id === metric)?.needs;
+          return need ? { ["need" + need[0].toUpperCase() + need.slice(1)]: true } : null;
+        }
+        return { needsFor, SORT_METRICS, sortOrder, smartShuffle, formatMetricValue, formatCompact, formatDuration };
+      })();
+      if (typeof module !== "undefined") module.exports = WayfinderSort3;
+    }
+  });
+
+  // src/dedupe.js
+  var require_dedupe = __commonJS({
+    "src/dedupe.js"(exports, module) {
+      var WayfinderDedupe3 = /* @__PURE__ */ (() => {
+        const num = (x) => typeof x === "number" && Number.isFinite(x);
+        const DEDUPE_MODES = [
+          { id: "exact", label: "Exact Duplicates", desc: "Identical Spotify tracks. Extra copies are pre-selected." },
+          { id: "possible", label: "Possible Duplicates", desc: "Similar titles and the same artist. Select the versions to remove." },
+          { id: "prefer_album", label: "Prioritize Original Album", desc: "Keep original album version over single, EP, or compilation" },
+          { id: "keep_single_album", label: "Keep Single & Album", desc: "Keep both one single/EP version and one album version" },
+          { id: "one_per_release", label: "One Per Release", desc: "Keep one copy per uniquely named release" },
+          { id: "one_per_artist", label: "One Track per Artist", desc: "Keep only one top track for each unique artist" }
+        ];
+        const DEDUPE_PRIORITIES = [
+          { id: "playcount", label: "Most played / popular" },
+          { id: "oldest", label: "Earliest release / added" },
+          { id: "newest", label: "Newest release / added" },
+          { id: "first", label: "First in playlist" }
+        ];
+        function cleanTitle(raw) {
+          let s = String(raw || "").toLowerCase();
+          s = s.replace(/\s*[(\[][^)\]]*(?:remaster|deluxe|anniversary|bonus|explicit|clean|version|edit|single|album|mono|stereo|radio|feat\.?|ft\.?)[^)\]]*[)\]]/gi, "");
+          s = s.replace(/\s+[-–—]\s+(?:remaster(?:ed)?|single|album|radio\s*edit|bonus\s*track|explicit|clean|mono|stereo|\d{4}).*$/i, "");
+          s = s.replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.*$/i, "");
+          return s.replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();
+        }
+        function cleanText(raw) {
+          return String(raw || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();
+        }
+        function artistKey(t) {
+          const id = t.artistIds?.[0] || t.artists?.[0] || "";
+          return cleanText(id);
+        }
+        function releaseBucket(t) {
+          const raw = String(t.albumType || "").toLowerCase();
+          if (raw === "album") return "album";
+          if (raw === "single" || raw === "ep") return "single";
+          if (raw === "compilation") return "compilation";
+          const name = String(t.albumName || "").toLowerCase();
+          if (/\b(?:greatest\s+hits|best\s+of|anthology|collection|compilation|hits)\b/.test(name)) return "compilation";
+          if (cleanTitle(name) && cleanTitle(name) === cleanTitle(t.title)) return "single";
+          return "album";
+        }
+        function dateScore(t) {
+          const raw = t.releaseDate || t.addedAt || null;
+          if (raw) {
+            const ms = Date.parse(raw);
+            if (Number.isFinite(ms)) return ms;
+          }
+          return Number.isInteger(t.year) ? Date.UTC(t.year, 0, 1) : null;
+        }
+        function compareCandidates(a, b, mode, priority) {
+          if (mode === "prefer_album") {
+            const rank = { album: 3, single: 2, compilation: 1 };
+            const ra = rank[releaseBucket(a.track)] || 0;
+            const rb = rank[releaseBucket(b.track)] || 0;
+            if (ra !== rb) return rb - ra;
+          }
+          if (priority === "first") return a.index - b.index;
+          if (priority === "oldest" || priority === "newest") {
+            const da = dateScore(a.track), db = dateScore(b.track);
+            if (da != null && db != null && da !== db) return priority === "oldest" ? da - db : db - da;
+            if (da != null && db == null) return -1;
+            if (da == null && db != null) return 1;
+          }
+          const pa = num(a.track.playcount) ? a.track.playcount : -1;
+          const pb = num(b.track.playcount) ? b.track.playcount : -1;
+          if (pa !== pb) return pb - pa;
+          const popA = num(a.track.popularity) ? a.track.popularity : -1;
+          const popB = num(b.track.popularity) ? b.track.popularity : -1;
+          if (popA !== popB) return popB - popA;
+          return a.index - b.index;
+        }
+        function groupKey(track, mode) {
+          const aKey = artistKey(track);
+          const tKey = cleanTitle(track.title);
+          if (mode === "exact") return track.uri ? "uri:" + track.uri : null;
+          if (mode === "possible") {
+            const base = cleanTitle(String(track.title || "").replace(/\s*(?:[-–—]|[(\[])\s*[^)]*\b(?:acoustic|live|remix|slowed|reverb|instrumental|remastered)\b.*$/i, ""));
+            return base && aKey ? base + "|" + aKey : null;
+          }
+          if (mode === "one_per_artist") {
+            return aKey ? `artist:${aKey}` : null;
+          }
+          if (mode === "one_per_release") {
+            const rel = cleanText(track.albumName || track.album);
+            if (!tKey && !track.uri) return null;
+            return `rel:${tKey || track.uri}|${aKey}|${rel}`;
+          }
+          if (mode === "keep_single_album") {
+            const bucket = releaseBucket(track) === "single" ? "single" : "album";
+            return tKey ? `sa:${tKey}|${aKey}|${bucket}` : `uri:${track.uri}|${bucket}`;
+          }
+          if (mode === "prefer_album") {
+            return tKey ? `song:${tKey}|${aKey}` : `uri:${track.uri}`;
+          }
+          return `uri:${track.uri}`;
+        }
+        function analyze(tracks, { mode = "exact", priority = "playcount" } = {}) {
+          const buckets = /* @__PURE__ */ new Map();
+          for (let i = 0; i < tracks.length; i++) {
+            const track = tracks[i];
+            const key = groupKey(track, mode);
+            if (!key) continue;
+            if (!buckets.has(key)) buckets.set(key, []);
+            buckets.get(key).push({ track, index: i, bucket: releaseBucket(track) });
+          }
+          const groups = [];
+          for (const [id, entries] of buckets) {
+            if (entries.length < 2 || mode === "possible" && entries.every((e) => e.track.uri === entries[0].track.uri)) continue;
+            const sorted = entries.slice().sort((a, b) => compareCandidates(a, b, mode, priority));
+            const label = mode === "one_per_artist" ? sorted[0].track.artists?.[0] || "Unknown artist" : `${sorted[0].track.title || sorted[0].track.uri}${sorted[0].track.artists?.[0] ? " \u2014 " + sorted[0].track.artists[0] : ""}`;
+            groups.push({ id, label, entries: sorted, keepIndex: 0 });
+          }
+          const { keep, remove } = applySwaps(tracks, groups);
+          return { groups, keep, remove };
+        }
+        function applySwaps(tracks, groups) {
+          const removeUids = /* @__PURE__ */ new Set();
+          for (const g of groups) {
+            g.entries.forEach((entry, idx) => {
+              if (idx !== g.keepIndex && entry.track.uid) removeUids.add(entry.track.uid);
+            });
+          }
+          const keep = [], remove = [];
+          for (const t of tracks) {
+            if (removeUids.has(t.uid)) remove.push(t);
+            else keep.push(t);
+          }
+          return { keep, remove };
+        }
+        return { DEDUPE_MODES, DEDUPE_PRIORITIES, cleanTitle, releaseBucket, analyze, applySwaps };
+      })();
+      if (typeof module !== "undefined") module.exports = WayfinderDedupe3;
     }
   });
 
@@ -5745,141 +6614,192 @@ SOFTWARE.
   var import_crawler_adapter = __toESM(require_crawler_adapter());
   var import_transitions2 = __toESM(require_transitions());
   var import_filter2 = __toESM(require_filter());
+  var import_sort2 = __toESM(require_sort());
+  var import_dedupe2 = __toESM(require_dedupe());
+
+  // src/ui/dom.js
+  function element(tag, text, className) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  // src/ui/removal-review.js
+  function reviewRemoval(snapshot, entries, sorted = false) {
+    const dialog = element("dialog", "", "wf-studio wf-removal");
+    dialog.setAttribute("aria-label", "Review removals");
+    const head = element("div", "", "wf-st-head");
+    head.append(element("h2", "Review removals"), element("span", snapshot.name, "wf-st-pl-pill"));
+    const body = element("div", "", "wf-st-body");
+    body.append(element("p", "These entries will be removed for everyone. Undo last reorder cannot restore them." + (sorted ? " The remaining matches will then be sorted." : "")));
+    for (const t of entries) {
+      const row = element("div", "", "wf-st-track");
+      const meta = element("div", "", "wf-st-meta");
+      meta.append(element("strong", t.title || t.uri), element("span", [t.artists?.join(", "), t.albumName, t.addedBy, String(t.addedAt ?? "").slice(0, 10)].filter(Boolean).join(" \xB7 "), "wf-st-sub"));
+      row.append(meta);
+      body.append(row);
+    }
+    const foot = element("div", "", "wf-st-foot");
+    const cancel = element("button", "Cancel", "wf-st-btn is-ghost");
+    const confirm = element("button", "Remove " + entries.length, "wf-st-btn is-danger");
+    let accepted = false;
+    cancel.onclick = () => dialog.close();
+    confirm.onclick = () => {
+      accepted = true;
+      dialog.close();
+    };
+    foot.append(cancel, confirm);
+    dialog.append(head, body, foot);
+    document.body.append(dialog);
+    return new Promise((resolve) => {
+      dialog.onclose = () => {
+        dialog.remove();
+        resolve(accepted);
+      };
+      dialog.showModal();
+    });
+  }
 
   // src/ui/index.js
   var import_core = __toESM(require_core());
   var import_filter = __toESM(require_filter());
   var import_transitions = __toESM(require_transitions());
+  var import_sort = __toESM(require_sort());
+  var import_dedupe = __toESM(require_dedupe());
 
   // src/ui/styles.js
   var UI_CSS = `
 :root{
-  --wayfinder-bg:var(--spice-card,var(--spice-main-elevated,#1d1d1d));
-  --wayfinder-surface:var(--spice-main,#161616);
-  --wayfinder-elev:var(--spice-main-elevated,#232323);
-  --wayfinder-hover:var(--spice-highlight,#2c2c2c);
-  --wayfinder-text:var(--spice-text,#ffffff);
-  --wayfinder-sub:var(--spice-subtext,#b8b8b8);
-  --wayfinder-aurora:linear-gradient(90deg,#00ddee,#477fff,#9953ff);
+  --wayfinder-bg:#111524;
+  --wayfinder-bg-grad:linear-gradient(160deg,#1a2140 0%,#111524 28%,#0e1220 100%);
+  --wayfinder-surface:#161b2e;
+  --wayfinder-elev:#1e253d;
+  --wayfinder-hover:#273152;
+  --wayfinder-text:#f4f7ff;
+  --wayfinder-sub:#9aa7c7;
+  --wayfinder-aurora:linear-gradient(90deg,#00ddee,#477fff,#8a6bff);
   --wayfinder-accent:#65dcff;
-  --wayfinder-accent-hi:#a4edff;
-  --wayfinder-accent-fg:#080910;
-  --wayfinder-border:rgba(255,255,255,.12);
+  --wayfinder-accent-hi:#a2ecff;
+  --wayfinder-accent-blue:#477fff;
+  --wayfinder-accent-soft:#92aaff;
+  --wayfinder-accent-fg:#070b14;
+  --wayfinder-border:rgba(146,170,255,.15);
 }
-dialog.wayfinder-confirm,.wayfinder-progress,.wayfinder-banner,.wayfinder-hub{box-sizing:border-box;background:linear-gradient(155deg,#202347,var(--wayfinder-bg) 26%,var(--wayfinder-bg));color:var(--wayfinder-text);border:1px solid var(--wayfinder-border);box-shadow:0 18px 64px rgba(0,0,0,.6);font-family:inherit}
-dialog.wayfinder-confirm{margin:auto;padding:22px;width:min(510px,calc(100vw - 28px));max-height:90vh;border-radius:16px;overflow:auto}
-.wayfinder-confirm::backdrop{background:rgba(0,0,0,.72);backdrop-filter:blur(4px)}
+dialog.wayfinder-confirm,.wayfinder-progress,.wayfinder-banner,.wayfinder-hub{box-sizing:border-box;background:var(--wayfinder-bg-grad);color:var(--wayfinder-text);border:1px solid var(--wayfinder-border);box-shadow:0 24px 72px rgba(4,7,18,.78);font-family:inherit}
+dialog.wayfinder-confirm{margin:auto;padding:24px;width:min(540px,calc(100vw - 28px));max-height:90vh;border-radius:16px;overflow:auto}
+.wayfinder-confirm::backdrop{background:rgba(5,8,18,.76);backdrop-filter:blur(8px)}
 .wayfinder-confirm .wayfinder-brand,.wayfinder-progress,.wayfinder-hub-head{display:flex;align-items:center;gap:10px}
-.wayfinder-confirm .wayfinder-brand,.wayfinder-hub-brand{letter-spacing:.25px;color:#92aaff;font-size:13px;font-weight:700}
+.wayfinder-confirm .wayfinder-brand,.wayfinder-hub-brand{letter-spacing:.25px;color:var(--wayfinder-accent-soft);font-size:13px;font-weight:700}
 .wayfinder-mark{display:block;flex:none;width:36px;height:24px;background:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20344%20208%22%20width%3D%22344%22%20height%3D%22208%22%3E%0A%20%20%3Cdefs%3E%0A%20%20%20%20%3ClinearGradient%20id%3D%22wayfinder-aurora%22%20gradientUnits%3D%22userSpaceOnUse%22%20x1%3D%226%22%20y1%3D%220%22%20x2%3D%22338%22%20y2%3D%220%22%3E%0A%20%20%20%20%20%20%3Cstop%20stop-color%3D%22%2300ddee%22%2F%3E%0A%20%20%20%20%20%20%3Cstop%20offset%3D%22.5%22%20stop-color%3D%22%23477fff%22%2F%3E%0A%20%20%20%20%20%20%3Cstop%20offset%3D%221%22%20stop-color%3D%22%239953ff%22%2F%3E%0A%20%20%20%20%3C%2FlinearGradient%3E%0A%20%20%3C%2Fdefs%3E%0A%20%20%3Cg%20fill%3D%22none%22%20stroke%3D%22url(%23wayfinder-aurora)%22%20stroke-width%3D%2220%22%20stroke-linejoin%3D%22round%22%3E%0A%20%20%20%20%3Ccircle%20cx%3D%2237%22%20cy%3D%22145%22%20r%3D%2223%22%2F%3E%0A%20%20%20%20%3Cpath%20d%3D%22M60%20145H78Q96%20145%2096%20127V87a16%2016%200%200%201%2032%200v87a16%2016%200%200%200%2032%200V34a16%2016%200%200%201%2032%200v117a16%2016%200%200%200%2032%200V92a15%2015%200%200%201%2030%200v14c0%2017%2013%2019%2022%206l32-46%22%2F%3E%0A%20%20%3C%2Fg%3E%0A%20%20%3Cpath%20fill%3D%22url(%23wayfinder-aurora)%22%20d%3D%22M283%2054%20340%2035%20326%2093Z%22%2F%3E%0A%3C%2Fsvg%3E") center/contain no-repeat}
-.wayfinder-confirm h2{font-family:inherit;font-weight:800;font-size:25px;line-height:1.18;margin:16px 0 6px;letter-spacing:-.5px;color:var(--wayfinder-text)}
-.wayfinder-confirm .wayfinder-name,.wayfinder-progress small,.wayfinder-banner small{display:block;font-size:13.5px;color:var(--wayfinder-sub);overflow-wrap:anywhere;line-height:1.45}
-.wayfinder-confirm label{gap:10px;display:flex;align-items:center;justify-content:space-between;font-size:14px;font-weight:700;margin:14px 0 10px}
-.wayfinder-confirm select{max-width:62%;text-overflow:ellipsis;background:var(--wayfinder-surface);color:var(--wayfinder-text);font:inherit;border:1px solid #696969;padding:8px 12px;border-radius:8px;cursor:pointer;color-scheme:dark}
-.wayfinder-confirm table{width:100%;font-size:14px;font-variant-numeric:tabular-nums;border-collapse:collapse}
-.wayfinder-confirm :is(th,td){color:var(--wayfinder-sub);text-align:right;padding:5px 0}
+.wayfinder-confirm h2{font-family:inherit;font-weight:800;font-size:24px;line-height:1.18;margin:14px 0 6px;letter-spacing:-.45px;color:var(--wayfinder-text)}
+.wayfinder-confirm .wayfinder-name,.wayfinder-progress small,.wayfinder-banner small{display:block;font-size:13px;color:var(--wayfinder-sub);overflow-wrap:anywhere;line-height:1.45}
+.wayfinder-confirm label{gap:10px;display:flex;align-items:center;justify-content:space-between;font-size:13.5px;font-weight:700;margin:14px 0 10px}
+.wayfinder-confirm select{max-width:62%;text-overflow:ellipsis;background:var(--wayfinder-elev);color:var(--wayfinder-text);font:inherit;border:1px solid rgba(146,170,255,.22);padding:8px 12px;border-radius:9px;cursor:pointer;color-scheme:dark}
+.wayfinder-confirm table{width:100%;font-size:13.5px;font-variant-numeric:tabular-nums;border-collapse:collapse}
+.wayfinder-confirm :is(th,td){color:var(--wayfinder-sub);text-align:right;padding:6px 0}
 .wayfinder-confirm :is(th,td):first-child{text-align:left}
-.wayfinder-confirm th{font-size:12px;border-bottom:1px solid #ffffff29;padding-bottom:8px}
+.wayfinder-confirm th{font-size:11.5px;text-transform:uppercase;letter-spacing:.4px;border-bottom:1px solid rgba(146,170,255,.16);padding-bottom:8px}
 .wayfinder-confirm td:last-child{color:var(--wayfinder-text);font-weight:700}
-.wayfinder-confirm th:last-child{color:#92aaff}
-.wayfinder-confirm .wayfinder-dna{background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:10px;padding:10px 12px;margin:0 0 12px;font-size:12px;line-height:1.45}
+.wayfinder-confirm th:last-child{color:var(--wayfinder-accent)}
+.wayfinder-confirm .wayfinder-dna{background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:12px;padding:12px 14px;margin:0 0 12px;font-size:12px;line-height:1.45}
 .wayfinder-confirm .wayfinder-dna-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.wayfinder-confirm .wayfinder-dna-pill{background:#292d59;color:#bacaff;font-weight:700;padding:2px 8px;border-radius:999px}
+.wayfinder-confirm .wayfinder-dna-pill{background:rgba(71,127,255,.22);color:var(--wayfinder-accent-hi);border:1px solid rgba(101,220,255,.35);font-weight:700;padding:2px 9px;border-radius:999px}
 .wayfinder-confirm .wayfinder-dna-meta{color:var(--wayfinder-sub);font-variant-numeric:tabular-nums}
 .wayfinder-confirm .wayfinder-dna-vibes{color:var(--wayfinder-text);margin-top:5px}
 .wayfinder-confirm .wayfinder-dna-flags{color:#f5c56b;margin-top:3px;font-size:11px}
 .wayfinder-confirm .wayfinder-status{display:block;margin-top:8px;font-size:12px;line-height:1.4;color:var(--wayfinder-sub)}
 .wayfinder-confirm details{margin-top:10px;font-size:13px;color:var(--wayfinder-text)}
-.wayfinder-confirm summary{cursor:pointer;color:#bacaff;padding:4px 0;font-weight:600}
+.wayfinder-confirm summary{cursor:pointer;color:var(--wayfinder-accent);padding:4px 0;font-weight:600}
 .wayfinder-confirm .wayfinder-review{max-height:175px;overflow:auto;overscroll-behavior:contain}
-.wayfinder-confirm .wayfinder-review div{padding:7px 0;border-top:1px solid #ffffff20;overflow-wrap:anywhere}
+.wayfinder-confirm .wayfinder-review div{padding:7px 0;border-top:1px solid rgba(146,170,255,.12);overflow-wrap:anywhere}
 .wayfinder-confirm .wayfinder-review small{display:block;color:var(--wayfinder-sub);margin-top:3px}
-.wayfinder-confirm input[type=number]{width:110px;color:var(--wayfinder-text);background:var(--wayfinder-surface);padding:6px;border:1px solid #666;border-radius:6px}
+.wayfinder-confirm input[type=number]{width:110px;color:var(--wayfinder-text);background:var(--wayfinder-elev);padding:6px 9px;border:1px solid rgba(146,170,255,.22);border-radius:8px;color-scheme:dark}
 .wayfinder-confirm input[type=checkbox]{accent-color:var(--wayfinder-accent)}
 .wayfinder-filter h2{overflow-wrap:anywhere}
 .wayfinder-filter strong{font-size:14px}
 .wayfinder-filter .wayfinder-range{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;align-items:center;margin:7px 0}
-.wayfinder-filter .wayfinder-range input[type=number],.wayfinder-filter input[type=text]{width:100%;box-sizing:border-box;min-width:0;font:inherit;color:var(--wayfinder-text);background:var(--wayfinder-surface);padding:8px 10px;border:1px solid #555;border-radius:8px;color-scheme:dark}
+.wayfinder-filter .wayfinder-range input[type=number],.wayfinder-filter input[type=text]{width:100%;box-sizing:border-box;min-width:0;font:inherit;color:var(--wayfinder-text);background:var(--wayfinder-elev);padding:8px 10px;border:1px solid rgba(146,170,255,.22);border-radius:8px;color-scheme:dark}
 .wayfinder-filter input[type=text]{max-width:62%}
-.wayfinder-filter .wayfinder-dna{margin:14px 0 4px;color:#bacaff;font-weight:700;font-size:13px}
+.wayfinder-filter .wayfinder-dna{margin:14px 0 4px;color:var(--wayfinder-accent);font-weight:700;font-size:13px}
 .wayfinder-filter .wayfinder-pills{max-height:164px}
 .wayfinder-filter .wayfinder-vibes{max-height:none}
 .wayfinder-filter .wayfinder-pills:empty{display:none}
 .wayfinder-filter button:disabled{opacity:.58;cursor:default}
 
-dialog.wayfinder-confirm.wayfinder-tray{width:min(580px,calc(100vw - 24px));background:linear-gradient(160deg,#222349,var(--wayfinder-bg) 30%)}
-.wayfinder-tray input[type=search]{display:block;width:100%;box-sizing:border-box;padding:12px 15px;border:1px solid #ffffff40;background:var(--wayfinder-surface);color:var(--wayfinder-text);border-radius:12px;font:inherit;font-size:15px;color-scheme:dark;margin:14px 0 8px}
-.wayfinder-tray input[type=search]:focus{outline:2px solid #83ddff;outline-offset:1px}
-.wayfinder-tray .wayfinder-tabs button[aria-pressed=true]{background:#f4f6ff;color:#15182a}
+dialog.wayfinder-confirm.wayfinder-tray{width:min(600px,calc(100vw - 24px));background:var(--wayfinder-bg-grad)}
+.wayfinder-tray input[type=search]{display:block;width:100%;box-sizing:border-box;padding:11px 16px;border:1px solid rgba(146,170,255,.24);background:var(--wayfinder-surface);color:var(--wayfinder-text);border-radius:999px;font:inherit;font-size:14px;color-scheme:dark;margin:14px 0 8px}
+.wayfinder-tray input[type=search]:focus{outline:1.5px solid var(--wayfinder-accent);border-color:var(--wayfinder-accent)}
+.wayfinder-tray .wayfinder-tabs button[aria-pressed=true]{background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg)}
 .wayfinder-tray .wayfinder-status:empty{display:none}
 .wayfinder-tray .wayfinder-results,.wayfinder-tray .wayfinder-seeds{max-height:min(28vh,220px);overflow:auto;overscroll-behavior:contain}
-.wayfinder-tray .wayfinder-hit{display:grid;align-items:center;text-align:left;gap:12px;grid-template-columns:38px minmax(0,1fr) 26px;border-radius:9px;width:100%;padding:7px 9px}
-.wayfinder-tray .wayfinder-hit[aria-pressed=true]{background:#302e5e}
+.wayfinder-tray .wayfinder-hit{display:grid;align-items:center;text-align:left;gap:12px;grid-template-columns:38px minmax(0,1fr) 26px;border-radius:10px;width:100%;padding:7px 9px}
+.wayfinder-tray .wayfinder-hit[aria-pressed=true]{background:rgba(71,127,255,.22)}
 .wayfinder-tray .wayfinder-hit :is(small,strong),.wayfinder-tray .wayfinder-chip span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wayfinder-tray .wayfinder-hit small{font-weight:400;font-size:12px;color:var(--wayfinder-sub);margin-top:3px}
-.wayfinder-tray .wayfinder-cover,.wayfinder-tray .wayfinder-toggle{display:grid;place-items:center;border-radius:6px;height:38px;background:#3b4164;color:#ccd8ff;position:relative;overflow:hidden}
+.wayfinder-tray .wayfinder-cover,.wayfinder-tray .wayfinder-toggle{display:grid;place-items:center;border-radius:6px;height:38px;background:#263054;color:#ccd8ff;position:relative;overflow:hidden}
 .wayfinder-tray .wayfinder-cover img{position:absolute;width:100%;height:100%;object-fit:cover}
-.wayfinder-tray .wayfinder-toggle{border-radius:50%;height:26px;background:#ffffff15;color:white;font-size:17px}
-.wayfinder-tray [aria-pressed=true] .wayfinder-toggle{background:#74cfff;color:#182442}
-.wayfinder-tray .wayfinder-selection{display:flex;align-items:center;justify-content:space-between;margin-top:12px;border-top:1px solid #ffffff20;padding-top:8px;font-size:14px}
+.wayfinder-tray .wayfinder-toggle{border-radius:50%;height:26px;background:rgba(146,170,255,.16);color:white;font-size:17px}
+.wayfinder-tray [aria-pressed=true] .wayfinder-toggle{background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg)}
+.wayfinder-tray .wayfinder-selection{display:flex;align-items:center;justify-content:space-between;margin-top:12px;border-top:1px solid var(--wayfinder-border);padding-top:8px;font-size:14px}
 .wayfinder-tray .wayfinder-selection button{font-size:12px;min-height:30px;padding:5px 9px;color:var(--wayfinder-sub)}
 .wayfinder-tray .wayfinder-seeds{display:flex;flex-wrap:wrap;gap:6px;max-height:90px;padding:4px 0}
-.wayfinder-tray .wayfinder-chip{display:flex;align-items:center;gap:7px;max-width:100%;background:#262f54;color:white;padding:5px 11px;min-height:31px;font-size:12px}
-.wayfinder-tray .wayfinder-chip small{color:#a8beff}
+.wayfinder-tray .wayfinder-chip{display:flex;align-items:center;gap:7px;max-width:100%;background:rgba(71,127,255,.20);border:1px solid rgba(101,220,255,.35);color:white;padding:5px 11px;min-height:31px;font-size:12px}
+.wayfinder-tray .wayfinder-chip small{color:var(--wayfinder-accent)}
 .wayfinder-tray .wayfinder-chip b{font-size:16px}
 .wayfinder-tray .wayfinder-chip span{max-width:155px}
 .wayfinder-tray .wayfinder-preset-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0 6px}
 .wayfinder-tray .wayfinder-preset-card{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:3px;padding:10px 11px;border-radius:10px;background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);min-height:auto;color:var(--wayfinder-text)}
 .wayfinder-tray .wayfinder-preset-card strong{font-size:13px;color:var(--wayfinder-text)}
 .wayfinder-tray .wayfinder-preset-card small{font-size:11px;font-weight:400;line-height:1.35;color:var(--wayfinder-sub)}
-.wayfinder-tray .wayfinder-preset-card[aria-pressed=true]{background:#1b2849;border-color:#92aaff;box-shadow:0 0 0 1px #92aaff55}
-.wayfinder-tray .wayfinder-preset-card[aria-pressed=true] strong{color:#bacaff}
+.wayfinder-tray .wayfinder-preset-card[aria-pressed=true]{background:rgba(71,127,255,.20);border-color:var(--wayfinder-accent);box-shadow:0 0 0 1px rgba(101,220,255,.35)}
+.wayfinder-tray .wayfinder-preset-card[aria-pressed=true] strong{color:var(--wayfinder-accent-hi)}
 .wayfinder-tray .wayfinder-size-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0 4px;flex-wrap:wrap}
 .wayfinder-tray .wayfinder-size-row>strong{font-size:13px;color:var(--wayfinder-sub)}
 .wayfinder-tray .wayfinder-size-pills{display:flex;gap:5px;flex-wrap:wrap}
 .wayfinder-tray .wayfinder-size-pills button{background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);color:var(--wayfinder-sub);padding:5px 11px;min-height:30px;font-size:12px;border-radius:999px}
-.wayfinder-tray .wayfinder-size-pills button[aria-pressed=true]{background:#292d59;border-color:#92aaff;color:#bacaff}
+.wayfinder-tray .wayfinder-size-pills button[aria-pressed=true]{background:rgba(71,127,255,.22);border-color:var(--wayfinder-accent);color:var(--wayfinder-accent-hi)}
 .wayfinder-tray footer{margin-top:14px;padding-top:8px}
 .wayfinder-tray button:disabled{opacity:.5;cursor:default}
 
-dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
+dialog.wayfinder-confirm.wayfinder-tune{width:min(640px,calc(100vw - 28px))}
 .wayfinder-confirm .wayfinder-listen,.wayfinder-confirm .wayfinder-nav,.wayfinder-confirm .wayfinder-tabs{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .wayfinder-confirm .wayfinder-tabs{margin:10px 0 6px}
 .wayfinder-confirm .wayfinder-tabs button{background:var(--wayfinder-elev);color:var(--wayfinder-sub);padding:6px 12px;min-height:32px;font-size:12px}
-.wayfinder-confirm .wayfinder-tabs button.wayfinder-tab-on{background:#292d59;color:#bacaff}
+.wayfinder-confirm .wayfinder-tabs button.wayfinder-tab-on{background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg)}
 .wayfinder-confirm .wayfinder-pills{display:flex;flex-wrap:wrap;gap:5px;max-height:74px;overflow:auto;padding:4px 2px;margin:4px 0 8px;overscroll-behavior:contain}
 .wayfinder-confirm .wayfinder-pill{display:inline-flex;align-items:center;gap:5px;background:var(--wayfinder-elev);color:var(--wayfinder-sub);border:1px solid var(--wayfinder-border);border-radius:999px;padding:4px 10px;min-height:28px;font-size:12px;font-variant-numeric:tabular-nums}
 .wayfinder-confirm .wayfinder-pill:hover:not(:disabled){background:var(--wayfinder-hover)}
-.wayfinder-confirm .wayfinder-pill.is-cur{border-color:#92aaff;background:#25284b;color:#fff;box-shadow:0 0 0 1px #92aaff66}
-.wayfinder-confirm .wayfinder-pill .wayfinder-dot{width:7px;height:7px;border-radius:50%;background:#666;flex:none}
-.wayfinder-confirm .wayfinder-pill.is-prop .wayfinder-dot{background:#92aaff}
+.wayfinder-confirm .wayfinder-pill.is-cur{border-color:var(--wayfinder-accent);background:rgba(71,127,255,.22);color:#fff;box-shadow:0 0 0 1px rgba(101,220,255,.4)}
+.wayfinder-confirm .wayfinder-pill .wayfinder-dot{width:7px;height:7px;border-radius:50%;background:#5c6b94;flex:none}
+.wayfinder-confirm .wayfinder-pill.is-prop .wayfinder-dot{background:var(--wayfinder-accent)}
 .wayfinder-confirm .wayfinder-pill.is-edit .wayfinder-dot{background:#f5c56b}
 .wayfinder-confirm .wayfinder-pill.is-saved .wayfinder-dot{background:#65dcff}
 .wayfinder-confirm .wayfinder-nav{justify-content:space-between;background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:10px;padding:6px 8px;margin:6px 0}
 .wayfinder-confirm .wayfinder-nav button{background:var(--wayfinder-hover);color:var(--wayfinder-text);padding:6px 12px;min-height:34px;font-size:13px}
-.wayfinder-confirm .wayfinder-nav button:hover:not(:disabled){background:#3d3d3d}
+.wayfinder-confirm .wayfinder-nav button:hover:not(:disabled){background:#32406a}
 .wayfinder-confirm .wayfinder-nav-mid{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--wayfinder-sub);font-variant-numeric:tabular-nums}
-.wayfinder-confirm .wayfinder-badge{background:#2b2b2b;color:#d8d8d8;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700}
-.wayfinder-confirm .wayfinder-badge.is-prop{background:#292d59;color:#bacaff}
+.wayfinder-confirm .wayfinder-badge{background:var(--wayfinder-elev);color:#d0dbff;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700}
+.wayfinder-confirm .wayfinder-badge.is-prop{background:rgba(71,127,255,.24);color:var(--wayfinder-accent-hi)}
 .wayfinder-confirm .wayfinder-badge.is-edit{background:#3b3119;color:#f5c56b}
-.wayfinder-confirm .wayfinder-badge.is-saved{background:#222957;color:#92aaff}
+.wayfinder-confirm .wayfinder-badge.is-saved{background:rgba(101,220,255,.22);color:var(--wayfinder-accent-hi)}
 
-.wayfinder-tl{background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:10px;padding:10px 12px;margin:10px 0 8px}
+.wayfinder-tl{background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:12px;padding:12px 14px;margin:10px 0 8px}
 .wayfinder-tl-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:12px;font-variant-numeric:tabular-nums;flex-wrap:wrap}
-.wayfinder-tl-dur{color:#bacaff;font-weight:700}
-.wayfinder-tl-clash{padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:#252647;color:#bacaff}
+.wayfinder-tl-dur{color:var(--wayfinder-accent-hi);font-weight:700}
+.wayfinder-tl-clash{padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(71,127,255,.22);color:var(--wayfinder-accent-hi)}
 .wayfinder-tl-clash.is-warn{background:#3b3119;color:#f5c56b}
-.wayfinder-tl-clash.is-muted{background:#2a2a2a;color:#bbb}
+.wayfinder-tl-clash.is-muted{background:var(--wayfinder-elev);color:#b0bddb}
 .wayfinder-tl-lanes{position:relative;display:flex;flex-direction:column;gap:6px;padding:4px 0}
-.wayfinder-tl-band{position:absolute;top:0;bottom:0;background:rgba(153,83,255,.14);border-left:1.5px dashed #92aaff;border-right:1.5px dashed #92aaff;border-radius:3px;pointer-events:none}
+.wayfinder-tl-band{position:absolute;top:0;bottom:0;background:rgba(101,220,255,.14);border-left:1.5px dashed var(--wayfinder-accent);border-right:1.5px dashed var(--wayfinder-accent);border-radius:3px;pointer-events:none}
 .wayfinder-tl-lane{display:grid;grid-template-columns:86px 1fr 50px;align-items:center;gap:8px;font-size:11px;font-variant-numeric:tabular-nums}
 .wayfinder-tl-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--wayfinder-sub);font-weight:600}
-.wayfinder-tl-track{position:relative;height:14px;background:rgba(255,255,255,.06);border-radius:4px;overflow:hidden}
+.wayfinder-tl-track{position:relative;height:14px;background:rgba(146,170,255,.10);border-radius:4px;overflow:hidden}
 .wayfinder-tl-fill{position:absolute;top:0;bottom:0;border-radius:4px}
-.wayfinder-tl-fill.is-a{background:linear-gradient(90deg,#3b82f6,#60a5fa)}
-.wayfinder-tl-fill.is-b{background:linear-gradient(90deg,#b6a1ff,#9953ff)}
+.wayfinder-tl-fill.is-a{background:linear-gradient(90deg,#477fff,#7ca6ff)}
+.wayfinder-tl-fill.is-b{background:linear-gradient(90deg,#00c8e0,#65dcff)}
 .wayfinder-tl-time{text-align:right;color:var(--wayfinder-sub)}
-.wayfinder-tl-nudge{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)}
+.wayfinder-tl-nudge{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--wayfinder-border)}
 .wayfinder-tl-nudge span{font-size:11px;color:var(--wayfinder-sub)}
 .wayfinder-tl-nudge-btns{display:flex;gap:5px}
 .wayfinder-tl-nudge-btns button{background:var(--wayfinder-hover);color:var(--wayfinder-text);padding:4px 10px;min-height:28px;font-size:12px;border-radius:999px}
@@ -5887,15 +6807,15 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-confirm .wayfinder-ab{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
 .wayfinder-confirm .wayfinder-ab-col{background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.45;cursor:pointer;transition:border-color .15s,background .15s}
 .wayfinder-confirm .wayfinder-ab-col:hover{background:var(--wayfinder-elev)}
-.wayfinder-confirm .wayfinder-ab-col.is-edit-card{border-color:#92aaff44;background:#161c30}
+.wayfinder-confirm .wayfinder-ab-col.is-edit-card{border-color:rgba(101,220,255,.35);background:rgba(71,127,255,.12)}
 .wayfinder-confirm .wayfinder-ab-col.is-custom-card{border-color:#f5c56b55;background:#242016}
-.wayfinder-confirm .wayfinder-ab-col.is-playing-auto{border-color:#7cb7ff;box-shadow:0 0 0 1px #7cb7ff88;background:#16202e}
-.wayfinder-confirm .wayfinder-ab-col.is-playing-edit{border-color:#65dcff;box-shadow:0 0 0 1px #65dcff99;background:#25234b}
+.wayfinder-confirm .wayfinder-ab-col.is-playing-auto{border-color:#92aaff;box-shadow:0 0 0 1px #92aaff88;background:#1a2444}
+.wayfinder-confirm .wayfinder-ab-col.is-playing-edit{border-color:var(--wayfinder-accent);box-shadow:0 0 0 1px rgba(101,220,255,.65);background:rgba(101,220,255,.15)}
 .wayfinder-confirm .wayfinder-ab-top{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;font-weight:700;font-size:11px;letter-spacing:.3px;text-transform:uppercase;color:var(--wayfinder-sub)}
-.wayfinder-confirm .wayfinder-ab-col.is-edit-card .wayfinder-ab-top{color:#bacaff}
+.wayfinder-confirm .wayfinder-ab-col.is-edit-card .wayfinder-ab-top{color:var(--wayfinder-accent)}
 .wayfinder-confirm .wayfinder-ab-col.is-custom-card .wayfinder-ab-top{color:#f5c56b}
-.wayfinder-confirm .wayfinder-live{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:800;background:#65dcff;color:#080910}
-.wayfinder-confirm .wayfinder-live.is-auto{background:#7cb7ff;color:#061324}
+.wayfinder-confirm .wayfinder-live{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:800;background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg)}
+.wayfinder-confirm .wayfinder-live.is-auto{background:#92aaff;color:#070b14}
 .wayfinder-confirm .wayfinder-ab-main{font-size:13px;font-weight:700;color:var(--wayfinder-text);font-variant-numeric:tabular-nums}
 .wayfinder-confirm .wayfinder-ab-sub{font-size:11px;color:var(--wayfinder-sub);font-variant-numeric:tabular-nums;margin-top:2px}
 .wayfinder-confirm .wayfinder-grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0}
@@ -5903,44 +6823,44 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-confirm .wayfinder-grid3 input[type=number]{width:100%;box-sizing:border-box}
 .wayfinder-confirm .wayfinder-listen{margin-top:8px}
 .wayfinder-confirm .wayfinder-listen button{background:var(--wayfinder-hover);color:var(--wayfinder-text);padding:8px 13px;min-height:36px;font-size:13px}
-.wayfinder-confirm .wayfinder-listen button:hover:not(:disabled){background:#444}
-.wayfinder-confirm .wayfinder-listen button.wayfinder-btn-accent{background:#292d59;color:#bacaff}
-.wayfinder-confirm .wayfinder-listen button.wayfinder-btn-accent:hover:not(:disabled){background:#454089}
-.wayfinder-confirm .wayfinder-listen button.is-playing-edit{background:#65dcff;color:#080910;box-shadow:0 0 0 2px #65dcff55}
-.wayfinder-confirm .wayfinder-listen button.is-playing-auto{background:#7cb7ff;color:#061324;box-shadow:0 0 0 2px #7cb7ff55}
+.wayfinder-confirm .wayfinder-listen button:hover:not(:disabled){background:#32406a}
+.wayfinder-confirm .wayfinder-listen button.wayfinder-btn-accent{background:rgba(71,127,255,.22);color:var(--wayfinder-accent-hi)}
+.wayfinder-confirm .wayfinder-listen button.wayfinder-btn-accent:hover:not(:disabled){background:rgba(71,127,255,.32)}
+.wayfinder-confirm .wayfinder-listen button.is-playing-edit{background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg);box-shadow:0 0 0 2px rgba(101,220,255,.35)}
+.wayfinder-confirm .wayfinder-listen button.is-playing-auto{background:#92aaff;color:#070b14;box-shadow:0 0 0 2px #92aaff55}
 .wayfinder-confirm .wayfinder-listen button.wayfinder-btn-save1{background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg);margin-left:auto}
 .wayfinder-confirm .wayfinder-listen button.wayfinder-btn-save1:hover:not(:disabled){background:var(--wayfinder-accent-hi)}
 .wayfinder-confirm .wayfinder-warn-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:8px 0}
 .wayfinder-confirm .wayfinder-warn-row p{margin:0;flex:1;font-size:13px}
 .wayfinder-confirm .wayfinder-warn-row button{background:#3b3119;color:#f5c56b;padding:5px 10px;min-height:30px;font-size:12px}
 .wayfinder-confirm button:disabled{opacity:.45;cursor:not-allowed}
-.wayfinder-confirm ol{padding:4px 14px;margin:12px 0 0;background:var(--wayfinder-surface);border-radius:10px;list-style:none}
+.wayfinder-confirm ol{padding:4px 14px;margin:12px 0 0;background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:12px;list-style:none}
 .wayfinder-confirm li{display:flex;align-items:center;gap:12px;padding:10px 0;font-size:14px;line-height:1.4}
-.wayfinder-confirm li+li{border-top:1px solid #ffffff12}
+.wayfinder-confirm li+li{border-top:1px solid rgba(146,170,255,.10)}
 .wayfinder-confirm li span{flex:1;min-width:0}
 .wayfinder-confirm li strong,.wayfinder-confirm li small{display:block;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
 .wayfinder-confirm li small,.wayfinder-confirm li>i{color:var(--wayfinder-sub);font-size:12px;font-style:normal;font-variant-numeric:tabular-nums}
-.wayfinder-confirm li b{background:#292d59;color:#bacaff;padding:2px 6px;font-size:12px;border-radius:4px}
+.wayfinder-confirm li b{background:rgba(71,127,255,.22);color:var(--wayfinder-accent-hi);padding:2px 7px;font-size:12px;border-radius:6px}
 .wayfinder-confirm p{font-size:14px;line-height:1.5;margin:14px 0 16px;color:var(--wayfinder-sub)}
-.wayfinder-confirm footer{position:sticky;bottom:0;background:var(--wayfinder-bg);box-shadow:0 12px 0 12px var(--wayfinder-bg);display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px}
-.wayfinder-confirm button{cursor:pointer;font-family:inherit;font-size:14px;font-weight:700;border:0;background:transparent;color:var(--wayfinder-text);border-radius:30px;padding:11px 18px;min-height:42px}
+.wayfinder-confirm footer{position:sticky;bottom:0;background:var(--wayfinder-bg);box-shadow:0 12px 0 12px var(--wayfinder-bg);display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding-top:10px}
+.wayfinder-confirm button{cursor:pointer;font-family:inherit;font-size:13.5px;font-weight:700;border:0;background:transparent;color:var(--wayfinder-text);border-radius:999px;padding:10px 18px;min-height:40px}
 .wayfinder-confirm footer button:last-child{color:var(--wayfinder-accent-fg);background:var(--wayfinder-accent)}
 .wayfinder-confirm button:hover:not(:disabled){background:var(--wayfinder-hover)}
 .wayfinder-confirm footer button:last-child:hover:not(:disabled){background:var(--wayfinder-accent-hi)}
-.wayfinder-confirm button:focus-visible{outline:2px solid white;outline-offset:3px}
+.wayfinder-confirm button:focus-visible{outline:2px solid var(--wayfinder-accent);outline-offset:3px}
 
 .wayfinder-stack{position:fixed;z-index:99999;bottom:108px;right:20px;left:auto;width:min(400px,calc(100vw - 40px));pointer-events:none;display:flex;flex-direction:column;gap:8px}
 .wayfinder-progress{gap:14px;border-radius:12px;padding:13px 16px;font-size:14px;pointer-events:auto}
 .wayfinder-progress .wayfinder-mark{width:42px;height:28px}
 .wayfinder-progress-body{flex:1;min-width:0}
-.wayfinder-progress-bar{height:4px;border-radius:999px;background:rgba(255,255,255,.14);overflow:hidden;margin-top:7px}
+.wayfinder-progress-bar{height:4px;border-radius:999px;background:rgba(146,170,255,.16);overflow:hidden;margin-top:7px}
 .wayfinder-progress-fill{height:100%;width:0%;background:var(--wayfinder-aurora);border-radius:999px;transition:width .25s ease}
 .wayfinder-progress-fill.is-warn{background:#f5c56b}
 .wayfinder-progress-cancel{cursor:pointer;font:inherit;font-size:12px;font-weight:700;border-radius:999px;padding:6px 12px;border:1px solid var(--wayfinder-border);background:var(--wayfinder-elev);color:var(--wayfinder-text);flex:none}
 .wayfinder-progress-cancel:hover:not(:disabled){background:var(--wayfinder-hover)}
 .wayfinder-progress-cancel:disabled{opacity:.5;cursor:default}
 .wayfinder-banner{border-radius:12px;padding:13px 16px;pointer-events:auto;border-left:4px solid var(--wayfinder-accent);display:flex;flex-direction:column;gap:8px}
-.wayfinder-banner.is-warn{border-left-color:#f5c56b;background:linear-gradient(155deg,#2e2617,var(--wayfinder-bg) 36%,var(--wayfinder-bg))}
+.wayfinder-banner.is-warn{border-left-color:#f5c56b;background:#1c1912}
 .wayfinder-banner-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .wayfinder-banner-top strong{font-size:13.5px;color:var(--wayfinder-text);display:block;margin-bottom:2px}
 .wayfinder-banner-x{background:transparent;border:0;color:var(--wayfinder-sub);cursor:pointer;font-size:18px;line-height:1;padding:2px 6px;border-radius:6px}
@@ -5951,22 +6871,22 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
 .wayfinder-banner-acts button.is-primary{background:var(--wayfinder-accent);border-color:transparent;color:var(--wayfinder-accent-fg)}
 .wayfinder-banner-acts button.is-primary:hover{background:var(--wayfinder-accent-hi)}
 
-.wayfinder-bar-btn{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 14px;border-radius:999px;border:1px solid rgba(255,255,255,.22);background:rgba(85,119,255,.14);color:#eef3ff;font:inherit;font-size:13px;font-weight:700;cursor:pointer;margin-left:4px;position:relative;transition:background .15s,border-color .15s,transform .1s}
-.wayfinder-bar-btn:hover{background:rgba(85,119,255,.26);border-color:#92aaff}
+.wayfinder-bar-btn{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 14px;border-radius:999px;border:1px solid rgba(101,220,255,.28);background:linear-gradient(135deg,#1b2444,#141a30);color:#f4f7ff;font:inherit;font-size:13px;font-weight:700;cursor:pointer;margin-left:4px;position:relative;transition:background .15s,border-color .15s,transform .1s}
+.wayfinder-bar-btn:hover{background:#232f58;border-color:var(--wayfinder-accent)}
 .wayfinder-bar-btn:active{transform:scale(.98)}
-.wayfinder-bar-dot{width:8px;height:8px;border-radius:50%;background:#f5c56b;box-shadow:0 0 0 2px #121212}
-.wayfinder-hub{position:fixed;top:64px;right:12px;bottom:96px;width:min(336px,calc(100vw - 24px));z-index:99998;border-radius:14px;display:flex;flex-direction:column;overflow:hidden}
-.wayfinder-hub-head{justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--wayfinder-border);background:rgba(0,0,0,.18)}
+.wayfinder-bar-dot{width:8px;height:8px;border-radius:50%;background:#f5c56b;box-shadow:0 0 0 2px #111524}
+.wayfinder-hub{position:fixed;top:64px;right:12px;bottom:96px;width:min(344px,calc(100vw - 24px));z-index:99998;border-radius:16px;display:flex;flex-direction:column;overflow:hidden}
+.wayfinder-hub-head{justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--wayfinder-border);background:rgba(26,33,64,.65)}
 .wayfinder-hub-title{min-width:0;flex:1}
 .wayfinder-hub-title strong{display:block;font-size:14px;color:var(--wayfinder-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wayfinder-hub-title small{display:block;font-size:11.5px;color:var(--wayfinder-sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wayfinder-hub-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:10px 12px 6px}
-.wayfinder-hub-tabs button{cursor:pointer;font:inherit;font-size:12.5px;font-weight:700;border:0;border-radius:8px;padding:8px 6px;background:transparent;color:var(--wayfinder-sub);transition:background .15s,color .15s}
+.wayfinder-hub-tabs button{cursor:pointer;font:inherit;font-size:12.5px;font-weight:700;border:0;border-radius:999px;padding:7px 6px;background:transparent;color:var(--wayfinder-sub);transition:background .15s,color .15s}
 .wayfinder-hub-tabs button:hover{background:var(--wayfinder-hover);color:var(--wayfinder-text)}
-.wayfinder-hub-tabs button[aria-selected=true]{background:#292d59;color:#bacaff}
+.wayfinder-hub-tabs button[aria-selected=true]{background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg)}
 .wayfinder-hub-body{flex:1;overflow:auto;padding:10px 14px 16px;display:flex;flex-direction:column;gap:10px}
-.wayfinder-hub-card{background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px}
-.wayfinder-hub-card.is-warn{border-color:#f5c56b66;background:#262015}
+.wayfinder-hub-card{background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.wayfinder-hub-card.is-warn{border-color:#f5c56b66;background:#241e12}
 .wayfinder-hub-card h3{margin:0;font-size:14px;color:var(--wayfinder-text)}
 .wayfinder-hub-card p{margin:0;font-size:12.5px;line-height:1.45;color:var(--wayfinder-sub)}
 .wayfinder-hub-cta{cursor:pointer;font:inherit;font-size:13px;font-weight:700;border:0;border-radius:999px;padding:10px 14px;background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg);width:100%}
@@ -6006,23 +6926,283 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
   .wayfinder-confirm p{margin:10px 0;font-size:13px}
   .wayfinder-confirm label{margin:8px 0}
 }
-.wayfinder-preview{width:min(620px,calc(100vw - 32px))}
-.wayfinder-preview-meta{margin:4px 0 10px;color:#b3b3b3;font-size:12px}
-.wayfinder-preview-list{list-style:none;margin:10px 0 14px;padding:0;max-height:min(48vh,360px);overflow-y:auto;border:1px solid #2b2b2b;border-radius:10px;background:#161616}
-.wayfinder-preview-item{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid #222}
+.wayfinder-preview{width:min(640px,calc(100vw - 32px))}
+.wayfinder-preview-meta{margin:4px 0 10px;color:var(--wayfinder-sub);font-size:12px}
+.wayfinder-preview-list{list-style:none;margin:10px 0 14px;padding:0;max-height:min(48vh,360px);overflow-y:auto;border:1px solid var(--wayfinder-border);border-radius:12px;background:var(--wayfinder-surface)}
+.wayfinder-preview-item{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid rgba(146,170,255,.08)}
 .wayfinder-preview-item:last-child{border-bottom:0}
-.wayfinder-preview-item input[type=checkbox]{width:16px;height:16px;margin:0;flex:0 0 auto;accent-color:#1db954}
+.wayfinder-preview-item input[type=checkbox]{width:16px;height:16px;margin:0;flex:0 0 auto;accent-color:var(--wayfinder-accent)}
 .wayfinder-preview-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
 .wayfinder-preview-info strong{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fff}
-.wayfinder-preview-info small{font-size:11px;color:#a7a7a7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wayfinder-preview-info small{font-size:11px;color:var(--wayfinder-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wayfinder-preview-badges{display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex:0 0 auto}
-.wayfinder-preview-badges small{font-size:11px;color:#a7a7a7}
-.wayfinder-why-pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(29,185,84,.14);color:#6ee7a0;border:1px solid rgba(29,185,84,.28);white-space:nowrap}
-.wayfinder-presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)}
+.wayfinder-preview-badges small{font-size:11px;color:var(--wayfinder-sub)}
+.wayfinder-why-pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(71,127,255,.20);color:var(--wayfinder-accent-hi);border:1px solid rgba(101,220,255,.34);white-space:nowrap}
+.wayfinder-presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--wayfinder-border)}
 .wayfinder-presets button{background:var(--wayfinder-elev);color:var(--wayfinder-text);border:1px solid var(--wayfinder-border);padding:4px 10px;min-height:28px;font-size:12px;border-radius:999px}
-.wayfinder-presets button:hover:not(:disabled){background:var(--wayfinder-hover);border-color:#92aaff}
-.wayfinder-rec-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding:6px 10px;border-radius:8px;background:rgba(101,220,255,.10);border:1px solid rgba(101,220,255,.28);font-size:12px;color:var(--wayfinder-text)}
+.wayfinder-presets button:hover:not(:disabled){background:var(--wayfinder-hover);border-color:var(--wayfinder-accent)}
+.wayfinder-rec-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding:6px 10px;border-radius:8px;background:rgba(71,127,255,.16);border:1px solid rgba(101,220,255,.32);font-size:12px;color:var(--wayfinder-text)}
 .wayfinder-rec-bar button{background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg);padding:4px 10px;min-height:26px;font-size:12px;border-radius:999px;flex:none}
+.wayfinder-hub .wf-tools{gap:2px;padding:5px}
+.wf-tools summary,.wf-tools button{list-style:none;cursor:pointer;width:100%;font:inherit;font-size:13.5px;font-weight:600;text-align:left;color:var(--wayfinder-text);background:none;padding:11px 12px;border:0;border-radius:8px}
+.wf-tools summary::after{content:"\u203A";float:right;font-size:18px;line-height:15px}
+.wf-tools details[open] summary::after{transform:rotate(90deg)}
+.wf-tools details[open] summary{color:var(--wayfinder-accent)}
+.wf-tools details button{padding:9px 12px 9px 24px;font-size:13px;font-weight:400;color:#d0dbff}
+.wf-tools summary:hover,.wf-tools button:hover{background:var(--wayfinder-hover);color:#ffffff}
+
+dialog.wf-studio{box-sizing:border-box;margin:auto;padding:0;width:min(1080px,calc(100vw - 48px));height:min(86vh,840px);background:var(--wayfinder-bg-grad);color:var(--wayfinder-text);border:1px solid var(--wayfinder-border);border-radius:16px;box-shadow:0 28px 90px rgba(4,7,18,.82);font-family:inherit;display:flex;flex-direction:column;overflow:hidden}
+dialog.wf-studio::backdrop{background:rgba(5,8,18,.76);backdrop-filter:blur(8px)}
+dialog.wf-studio *{box-sizing:border-box}
+.wf-st-head{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:22px 26px 14px;flex:none}
+.wf-st-head-left{display:flex;align-items:center;gap:12px;min-width:0;flex-wrap:wrap}
+.wf-st-head h2{margin:0;font-size:22px;font-weight:800;letter-spacing:-.4px;color:var(--wayfinder-text)}
+.wf-st-pl-pill{background:var(--wayfinder-elev);color:#b9c8ee;border:1px solid var(--wayfinder-border);padding:4px 12px;border-radius:999px;font-size:12px;font-weight:600;max-width:340px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-st-close{width:34px;height:34px;border-radius:50%;border:0;background:transparent;color:var(--wayfinder-sub);font-size:18px;cursor:pointer;display:grid;place-items:center;flex:none;transition:background .12s,color .12s}
+.wf-st-close:hover{background:var(--wayfinder-hover);color:#ffffff}
+.wf-st-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 26px 14px;flex-wrap:wrap;flex:none}
+.wf-st-tabs{display:inline-flex;align-items:center;gap:4px;background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:999px;padding:4px;flex-wrap:wrap}
+.wf-st-tab{display:inline-flex;align-items:center;gap:8px;border:0;background:transparent;color:var(--wayfinder-sub);padding:7px 14px;border-radius:999px;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer;transition:background .12s,color .12s}
+.wf-st-tab:hover{color:#ffffff}
+.wf-st-tab.is-active{background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg)}
+.wf-st-tab-cnt{background:rgba(146,170,255,.16);color:#b9c8ee;padding:1px 7px;border-radius:999px;font-size:11px;font-variant-numeric:tabular-nums}
+.wf-st-tab.is-active .wf-st-tab-cnt{background:rgba(7,11,20,.16);color:var(--wayfinder-accent-fg)}
+.wf-st-search{min-width:240px;max-width:320px;flex:0 1 280px;background:var(--wayfinder-surface);border:1px solid rgba(146,170,255,.20);border-radius:999px;padding:8px 16px;color:var(--wayfinder-text);font:inherit;font-size:13px;color-scheme:dark}
+.wf-st-search:focus{outline:1.5px solid var(--wayfinder-accent);border-color:var(--wayfinder-accent)}
+.wf-st-subbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 26px 12px;font-size:12.5px;color:var(--wayfinder-sub);flex-wrap:wrap;flex:none}
+.wf-st-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.wf-st-select,.wf-st-input{background:var(--wayfinder-elev);border:1px solid rgba(146,170,255,.20);border-radius:9px;padding:7px 12px;color:var(--wayfinder-text);font:inherit;font-size:12.5px;color-scheme:dark}
+.wf-st-select:focus,.wf-st-input:focus{outline:1.5px solid var(--wayfinder-accent);border-color:var(--wayfinder-accent)}
+.wf-st-pane .wf-st-select,.wf-st-pane .wf-st-input{width:100%}
+.wf-st-chip-btn{background:var(--wayfinder-elev);border:1px solid var(--wayfinder-border);color:#d4defa;border-radius:999px;padding:6px 12px;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:background .12s,border-color .12s,color .12s}
+.wf-st-chip-btn:hover:not(:disabled){background:var(--wayfinder-hover);color:#ffffff;border-color:rgba(101,220,255,.35)}
+.wf-st-chip-btn:disabled{opacity:.45;cursor:not-allowed}
+.wf-st-chip-btn.is-on{background:rgba(71,127,255,.22);border-color:rgba(101,220,255,.52);color:var(--wayfinder-accent-hi)}
+.wf-st-chip-btn.is-exc{background:rgba(240,71,71,.18);border-color:rgba(240,71,71,.50);color:#ff8a8a}
+.wf-st-body{flex:1;min-height:0;overflow-y:auto;padding:0 26px 18px;display:flex;flex-direction:column;gap:10px}
+.wf-st-split{flex:1;min-height:0;display:grid;grid-template-columns:340px minmax(0,1fr);gap:18px;padding:0 26px 18px;overflow:hidden}
+.wf-st-pane{overflow-y:auto;background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.wf-st-pane-table{min-height:0;display:flex;flex-direction:column;background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:12px;overflow:hidden}
+.wf-st-pane-scroll{flex:1;min-height:0;overflow-y:auto}
+.wf-st-sec-title{font-size:11px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--wayfinder-accent-soft);margin-top:6px}
+.wf-st-pane>.wf-st-sec-title:first-child{margin-top:0}
+.wf-st-pills{display:flex;flex-wrap:wrap;gap:6px}
+.wf-st-range-grid{display:grid;grid-template-columns:96px 1fr 1fr;gap:6px;align-items:center;font-size:12px;color:#c8d4f2}
+.wf-st-range-grid input[type=number]{width:100%;background:var(--wayfinder-bg);border:1px solid var(--wayfinder-border);border-radius:7px;padding:5px 8px;color:var(--wayfinder-text);font:inherit;font-size:12px;color-scheme:dark}
+.wf-st-range-grid input[type=range]{accent-color:var(--wayfinder-accent);width:100%}
+.wf-st-thead{position:sticky;top:0;z-index:2;background:var(--wayfinder-elev);border-bottom:1px solid var(--wayfinder-border);padding:10px 16px;font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--wayfinder-accent-soft);display:grid;align-items:center;gap:12px;flex:none}
+.wf-st-body>.wf-st-thead{border-radius:10px;border:1px solid var(--wayfinder-border)}
+.wf-studio .cols-dedupe{grid-template-columns:24px minmax(0,1fr) 170px 68px 54px 66px 84px}
+.wf-studio .cols-track{grid-template-columns:36px minmax(0,1fr) 130px 54px 64px}
+.wf-st-group{border:1px solid var(--wayfinder-border);border-radius:12px;overflow:hidden;background:var(--wayfinder-surface);flex:none}
+.wf-st-row{display:grid;align-items:center;gap:12px;padding:9px 16px;border-bottom:1px solid rgba(146,170,255,.08);transition:background .12s}
+.wf-st-row:last-child{border-bottom:0}
+.wf-st-row:hover{background:rgba(146,170,255,.06)}
+.wf-st-row.is-kept{background:rgba(71,127,255,.15)}
+.wf-st-row.is-kept:hover{background:rgba(71,127,255,.21)}
+.wf-st-chk{width:17px;height:17px;margin:0;accent-color:var(--wayfinder-accent);cursor:pointer}
+.wf-st-track{display:flex;align-items:center;gap:12px;min-width:0}
+.wf-st-art{width:38px;height:38px;border-radius:6px;object-fit:cover;flex:none;background:var(--wayfinder-elev)}
+.wf-st-meta{min-width:0;display:flex;flex-direction:column;gap:2px}
+.wf-st-title{font-size:13.5px;font-weight:600;color:var(--wayfinder-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-st-sub{font-size:12px;color:var(--wayfinder-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-st-badges{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:nowrap}
+.wf-st-badge{display:inline-flex;align-items:center;padding:3px 8px;border-radius:6px;font-size:10.5px;font-weight:800;letter-spacing:.3px;text-transform:uppercase;white-space:nowrap}
+.wf-st-badge.is-kept{background:rgba(71,127,255,.22);color:var(--wayfinder-accent-hi);border:1px solid rgba(101,220,255,.38)}
+.wf-st-badge.is-dup{background:rgba(240,71,71,.16);color:#ff7888;border:1px solid rgba(240,71,71,.35)}
+.wf-st-badge.is-same{background:rgba(101,220,255,.14);color:var(--wayfinder-accent);border:1px solid rgba(101,220,255,.32)}
+.wf-st-badge.is-match{background:rgba(245,197,107,.14);color:#f5c56b;border:1px solid rgba(245,197,107,.32)}
+.wf-st-badge.is-vibe{background:rgba(71,127,255,.18);color:var(--wayfinder-accent-hi);border:1px solid rgba(101,220,255,.32)}
+.wf-st-num{text-align:right;font-size:12.5px;color:#b8c6e8;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;align-items:flex-end;justify-content:center;gap:1px}
+.wf-st-num.is-green{color:var(--wayfinder-accent);font-weight:700}
+.wf-st-delta{font-size:10.5px;color:var(--wayfinder-sub);font-weight:500}
+.wf-st-swatch{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle;border:1px solid rgba(255,255,255,.28)}
+.wf-st-swap{background:var(--wayfinder-elev);border:1px solid rgba(146,170,255,.24);color:#dbe5ff;border-radius:999px;padding:5px 12px;font:inherit;font-size:11.5px;font-weight:700;cursor:pointer;white-space:nowrap;transition:background .12s,border-color .12s}
+.wf-st-swap:hover{background:var(--wayfinder-hover);border-color:var(--wayfinder-accent);color:#ffffff}
+.wf-st-empty{padding:48px 24px;text-align:center;color:var(--wayfinder-sub);font-size:14px}
+.wf-st-foot{padding:14px 26px 18px;border-top:1px solid var(--wayfinder-border);background:rgba(14,18,32,.92);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;flex:none}
+.wf-st-stats{display:inline-flex;align-items:center;gap:16px;background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:10px;padding:8px 16px;font-size:11px;font-weight:700;letter-spacing:.5px;color:var(--wayfinder-sub)}
+.wf-st-stats span{display:inline-flex;align-items:center;gap:6px}
+.wf-st-stats b{font-size:14px;font-weight:800;color:var(--wayfinder-text);font-variant-numeric:tabular-nums}
+.wf-st-stats b.is-red{color:#ff6b7a}
+.wf-st-stats b.is-green{color:var(--wayfinder-accent)}
+.wf-st-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.wf-st-btn{cursor:pointer;font:inherit;font-size:12.5px;font-weight:800;letter-spacing:.3px;text-transform:uppercase;border-radius:999px;padding:11px 20px;border:0;transition:background .12s,transform .08s}
+.wf-st-btn:active:not(:disabled){transform:scale(.98)}
+.wf-st-btn:disabled{opacity:.42;cursor:not-allowed}
+.wf-st-btn.is-ghost{background:var(--wayfinder-elev);color:#dbe5ff}
+.wf-st-btn.is-ghost:hover:not(:disabled){background:var(--wayfinder-hover)}
+.wf-st-btn.is-sec{background:#232d4d;color:#ffffff;border:1px solid rgba(146,170,255,.24)}
+.wf-st-btn.is-sec:hover:not(:disabled){background:#2d3a63;border-color:rgba(101,220,255,.4)}
+.wf-st-btn.is-primary{background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg)}
+.wf-st-btn.is-primary:hover:not(:disabled){background:var(--wayfinder-accent-hi)}
+.wf-st-btn.is-danger{background:#ff3b56;color:#ffffff}
+.wf-st-btn.is-danger:hover:not(:disabled){background:#ff556d}
+
+dialog.wf-studio.wf-gf-dialog{width:min(560px,calc(100vw - 40px));height:fit-content;max-height:88vh;overflow-y:auto}
+.wf-gf-sources{display:flex;align-items:center;gap:8px;padding:0 26px 12px;flex-wrap:wrap}
+.wf-gf-src-lbl{font-size:10.5px;font-weight:800;letter-spacing:.6px;color:var(--wayfinder-accent-soft)}
+.wf-gf-src-pill{background:var(--wayfinder-elev);border:1px solid var(--wayfinder-border);color:#cfd9f5;border-radius:999px;padding:4px 11px;font-size:11.5px;font-weight:600}
+.wf-gf-src-pill.is-ready{border-color:rgba(101,220,255,.42);color:var(--wayfinder-accent-hi);background:rgba(71,127,255,.20)}
+.wf-gf-search-row{display:flex;align-items:center;gap:8px;padding:0 26px 10px}
+.wf-gf-search{flex:1;background:var(--wayfinder-surface);border:1px solid rgba(146,170,255,.20);border-radius:10px;padding:9px 14px;color:var(--wayfinder-text);font:inherit;font-size:13px;color-scheme:dark}
+.wf-gf-search:focus{outline:1.5px solid var(--wayfinder-accent);border-color:var(--wayfinder-accent)}
+.wf-gf-meta-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 26px 12px;font-size:12px;color:var(--wayfinder-sub);border-top:1px solid var(--wayfinder-border);border-bottom:1px solid var(--wayfinder-border);margin-bottom:14px;flex-wrap:wrap}
+.wf-gf-legend{display:flex;align-items:center;gap:14px}
+.wf-gf-leg-item{display:inline-flex;align-items:center;gap:6px}
+.wf-gf-dot{display:inline-block;width:7px;height:7px;border-radius:50%}
+.wf-gf-dot.is-green{background:var(--wayfinder-accent)}
+.wf-gf-dot.is-red{background:#ff6b7a}
+.wf-gf-box{margin:0 26px 14px;background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:12px;display:flex;flex-direction:column;overflow:hidden;min-height:220px;max-height:320px}
+.wf-gf-cloud{flex:1;overflow-y:auto;padding:14px;display:flex;flex-wrap:wrap;align-content:flex-start;gap:8px}
+.wf-gf-pill{display:inline-flex;align-items:center;gap:7px;background:var(--wayfinder-elev);border:1px solid var(--wayfinder-border);color:#dbe5ff;border-radius:999px;padding:6px 12px;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;transition:background .12s,border-color .12s,color .12s}
+.wf-gf-pill:hover{background:var(--wayfinder-hover);color:#ffffff}
+.wf-gf-pill b{background:rgba(146,170,255,.16);color:#b8c6e8;border-radius:999px;padding:1px 7px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums}
+.wf-gf-pill.is-inc{background:rgba(71,127,255,.26);border-color:var(--wayfinder-accent);color:#ffffff}
+.wf-gf-pill.is-inc b{background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg)}
+.wf-gf-pill.is-exc{background:rgba(255,75,75,.18);border-color:#ff6b7a;color:#ffd0d6;text-decoration:line-through}
+.wf-gf-pill.is-exc b{background:rgba(255,75,75,.35);color:#ffffff}
+.wf-gf-box-foot{display:flex;align-items:center;justify-content:center;gap:24px;padding:10px 14px;border-top:1px solid var(--wayfinder-border);background:var(--wayfinder-elev);font-size:12.5px;color:#cfd9f5;font-variant-numeric:tabular-nums}
+.wf-gf-ctrl-card{margin:0 26px 16px;background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:12px;padding:14px 16px;display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:center}
+.wf-gf-sort-col{display:flex;flex-direction:column;gap:8px;padding-right:16px;border-right:1px solid var(--wayfinder-border)}
+.wf-gf-sort-lbl{font-size:12.5px;font-weight:600;color:#b8c6e8}
+.wf-gf-toggle-col{display:flex;flex-direction:column;gap:10px}
+.wf-gf-foot{padding:0 26px 22px;display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.wf-gf-foot .wf-st-btn{text-transform:none;font-size:13px;padding:11px 14px;border-radius:10px}
+
+.wf-sw-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12.5px;color:#d0dbff;cursor:pointer}
+.wf-sw{position:relative;display:inline-flex;width:36px;height:20px;flex:none;cursor:pointer}
+.wf-sw input{opacity:0;width:0;height:0;position:absolute}
+.wf-sw-track{position:absolute;inset:0;background:#2b3556;border-radius:999px;transition:background .15s}
+.wf-sw-track::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#f4f7ff;transition:transform .15s}
+.wf-sw input:checked+.wf-sw-track{background:var(--wayfinder-accent-blue)}
+.wf-sw input:checked+.wf-sw-track::after{transform:translateX(16px);background:#ffffff}
+.wf-sw input:disabled+.wf-sw-track{opacity:.4;cursor:not-allowed}
+
+.wf-seg{display:inline-flex;align-items:center;background:var(--wayfinder-bg);border:1px solid var(--wayfinder-border);border-radius:7px;overflow:hidden}
+.wf-seg button{border:0;background:transparent;color:var(--wayfinder-sub);padding:6px 10px;font:inherit;font-size:10.5px;font-weight:800;letter-spacing:.3px;cursor:pointer;border-right:1px solid rgba(146,170,255,.12);transition:background .12s,color .12s;white-space:nowrap}
+.wf-seg button:last-child{border-right:0}
+.wf-seg button:hover:not(:disabled){color:#ffffff;background:rgba(146,170,255,.08)}
+.wf-seg button.is-on{background:rgba(71,127,255,.32);color:var(--wayfinder-accent-hi)}
+.wf-seg button:disabled{opacity:.38;cursor:not-allowed}
+
+dialog.wf-studio.wf-cf-dialog{width:min(1180px,calc(100vw - 40px));height:min(88vh,860px)}
+dialog.wf-studio.wf-vf-dialog{width:min(850px,calc(100vw - 40px));height:min(92vh,780px)}
+.wf-cf-nav{display:flex;align-items:center;gap:22px;padding:0 26px;border-bottom:1px solid var(--wayfinder-border);margin-bottom:14px;flex:none}
+.wf-cf-tab{border:0;background:transparent;color:var(--wayfinder-sub);padding:8px 2px 11px;font:inherit;font-size:12px;font-weight:800;letter-spacing:.6px;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;transition:color .12s,border-color .12s}
+.wf-cf-tab:hover{color:#ffffff}
+.wf-cf-tab.is-active{color:var(--wayfinder-accent-hi);border-bottom-color:var(--wayfinder-accent)}
+.wf-cf-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;flex:1;min-height:0}
+.wf-cf-col{background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px;overflow-y:auto}
+.wf-cf-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.wf-cf-card-head strong{font-size:13.5px;font-weight:800;color:var(--wayfinder-text)}
+.wf-cf-section{display:flex;flex-direction:column;gap:9px}
+.wf-cf-section.is-dim,.wf-cf-slider-block.is-dim{opacity:.42}
+.wf-cf-line{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px;color:#cfd9f5}
+.wf-cf-radios{display:flex;align-items:center;gap:12px}
+.wf-cf-radios label{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#d0dbff;cursor:pointer}
+.wf-cf-radios input{accent-color:var(--wayfinder-accent)}
+.wf-cf-inline-togs{display:inline-flex;align-items:center;gap:7px}
+.wf-cf-inline-togs small{font-size:11.5px;color:var(--wayfinder-sub)}
+.wf-cf-sublbl{font-size:10.5px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:var(--wayfinder-accent-soft);margin-top:2px}
+.wf-cf-mt{margin-top:12px;padding-top:12px;border-top:1px solid var(--wayfinder-border)}
+.wf-cf-mt-sm{margin-top:8px}
+.wf-cf-mt-auto{margin-top:auto;padding-top:12px;border-top:1px solid var(--wayfinder-border)}
+.wf-cf-reset{width:26px;height:26px;border-radius:50%;border:0;background:transparent;color:var(--wayfinder-sub);font-size:14px;cursor:pointer;display:grid;place-items:center}
+.wf-cf-reset:hover{background:var(--wayfinder-hover);color:#ffffff}
+.wf-cf-pill{border:1px solid var(--wayfinder-border);background:var(--wayfinder-elev);color:#b8c6e8;border-radius:999px;padding:6px 13px;font:inherit;font-size:12px;font-weight:700;cursor:pointer;transition:background .12s,color .12s,border-color .12s}
+.wf-cf-pill.is-on{background:var(--wayfinder-accent);border-color:var(--wayfinder-accent);color:var(--wayfinder-accent-fg)}
+.wf-cf-slider-block{display:flex;flex-direction:column;gap:6px}
+.wf-cf-slider-top,.wf-cf-date-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#cfd9f5}
+.wf-cf-slider-lbl{font-size:12px;color:#cfd9f5;white-space:nowrap}
+.wf-cf-slider-boxes{display:inline-flex;align-items:center;gap:6px}
+.wf-cf-valbox{background:var(--wayfinder-elev);border:1px solid rgba(146,170,255,.20);border-radius:6px;padding:3px 7px;font:inherit;font-size:11.5px;color:#eef3ff;font-variant-numeric:tabular-nums;width:72px;text-align:center;color-scheme:dark;transition:border-color .12s,background .12s}
+.wf-cf-valbox:focus{outline:none;border-color:var(--wayfinder-accent);background:#18213a}
+.wf-cf-valbox:disabled{opacity:.5;cursor:not-allowed}
+.wf-cf-dash{color:#5e6c91}
+.wf-cf-date{background:var(--wayfinder-elev);border:1px solid rgba(146,170,255,.20);border-radius:6px;padding:3px 6px;color:#eef3ff;font:inherit;font-size:11px;color-scheme:dark;width:112px}
+.wf-cf-date:focus{outline:1px solid var(--wayfinder-accent);border-color:var(--wayfinder-accent)}
+.wf-dual-wrap{position:relative;height:20px;display:flex;align-items:center}
+.wf-dual-rail{position:absolute;left:0;right:0;height:4px;border-radius:999px;background:#263052}
+.wf-dual-fill{position:absolute;height:4px;border-radius:999px;background:var(--wayfinder-aurora)}
+.wf-dual-in{position:absolute;left:0;width:100%;margin:0;background:transparent;appearance:none;-webkit-appearance:none;pointer-events:none;height:20px}
+.wf-dual-in::-webkit-slider-thumb{pointer-events:auto;-webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:#ffffff;border:2px solid var(--wayfinder-accent);cursor:pointer;box-shadow:0 1px 5px rgba(0,0,0,.65)}
+.wf-dual-in::-moz-range-thumb{pointer-events:auto;width:14px;height:14px;border-radius:50%;background:#ffffff;border:2px solid var(--wayfinder-accent);cursor:pointer}
+.wf-cf-collapse{border:0;background:transparent;color:var(--wayfinder-text);font:inherit;font-size:13px;font-weight:800;cursor:pointer;padding:2px 0}
+.wf-cf-keygrid{display:grid;grid-template-columns:repeat(6,1fr);gap:5px;margin-top:4px}
+.wf-cf-keypill{border:1px solid var(--wayfinder-border);background:var(--wayfinder-elev);color:#cfd9f5;border-radius:7px;padding:5px 0;font:inherit;font-size:11.5px;font-weight:700;cursor:pointer}
+.wf-cf-keypill.is-on{background:var(--wayfinder-accent);border-color:var(--wayfinder-accent);color:var(--wayfinder-accent-fg)}
+.wf-cf-active{background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:12px;padding:12px 16px;flex:none}
+.wf-cf-active-title{font-size:12.5px;font-weight:800;color:var(--wayfinder-text);margin-bottom:6px}
+.wf-cf-active-empty{font-size:12px;font-style:italic;color:var(--wayfinder-sub)}
+.wf-cf-foot{padding:14px 26px 18px;border-top:1px solid var(--wayfinder-border);background:rgba(14,18,32,.92);display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;flex:none}
+.wf-cf-sort{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:#b8c6e8}
+.wf-cf-dir-btn{width:32px;height:32px;border-radius:8px;border:1px solid rgba(146,170,255,.20);background:var(--wayfinder-elev);color:var(--wayfinder-text);font:inherit;font-size:14px;cursor:pointer;display:grid;place-items:center}
+.wf-cf-dir-btn:hover{background:var(--wayfinder-hover);border-color:var(--wayfinder-accent)}
+.wf-cf-summary{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:var(--wayfinder-sub);font-variant-numeric:tabular-nums}
+.wf-cf-summary b.is-green{color:var(--wayfinder-accent);font-size:13.5px}
+.wf-cf-sep{color:#3c4970;margin:0 6px}
+
+.wf-vf-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;flex:none}
+.wf-vf-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.wf-vf-card{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:6px;min-height:100px;text-align:left;background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:12px;padding:12px 14px;color:var(--wayfinder-text);font:inherit;cursor:pointer;transition:background .12s,border-color .12s}
+.wf-vf-card:hover:not(:disabled){background:var(--wayfinder-elev);border-color:rgba(101,220,255,.35)}
+.wf-vf-card:disabled{opacity:.35;cursor:not-allowed}
+.wf-vf-card.is-on{background:rgba(71,127,255,.22);border-color:var(--wayfinder-accent)}
+.wf-vf-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.wf-vf-card-top strong{font-size:13.5px;color:var(--wayfinder-text)}
+.wf-vf-cnt{position:absolute;top:10px;right:10px;background:rgba(146,170,255,.16);color:#cfd9f5;border-radius:999px;padding:2px 8px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums}
+.wf-vf-card.is-on .wf-vf-cnt{background:var(--wayfinder-accent);color:var(--wayfinder-accent-fg)}
+.wf-vf-card small{font-size:11.5px;color:var(--wayfinder-sub)}
+.wf-vf-mixer{display:flex;flex-direction:column;gap:8px}
+.wf-vf-mix-row{display:grid;grid-template-columns:200px 1fr 48px;align-items:center;gap:14px;background:var(--wayfinder-surface);border:1px solid var(--wayfinder-border);border-radius:10px;padding:10px 14px}
+.wf-vf-mix-info{display:grid;grid-template-columns:28px 1fr;column-gap:10px}
+.wf-vf-mix-info img{width:24px;height:24px;grid-row:span 2;align-self:center}
+.wf-vf-mix-info strong{font-size:13px;color:var(--wayfinder-text)}
+.wf-vf-mix-info small{font-size:11.5px;color:var(--wayfinder-sub)}
+.wf-slider{width:100%;accent-color:var(--wayfinder-accent);cursor:pointer}
+.wf-vf-mix-pct{text-align:right;font-size:13px;font-weight:800;color:var(--wayfinder-accent);font-variant-numeric:tabular-nums}
+
+.wf-art-play{border:0;padding:0;position:relative;cursor:pointer;background:none}
+.wf-art-play span{position:absolute;inset:0;display:grid;place-items:center;background:rgba(7,11,20,.65);border-radius:6px;color:var(--wayfinder-accent-hi);opacity:0;transition:opacity .12s}
+.wf-art-play:hover span,.wf-art-play:focus-visible span{opacity:1}
+.wf-vibe-strict{display:flex;gap:10px}
+.wf-vibe-strict button{flex:1;padding:10px;border-radius:8px;border:1px solid var(--wayfinder-border);background:var(--wayfinder-surface);color:var(--wayfinder-sub);font:inherit;font-weight:700;cursor:pointer;transition:background .12s,border-color .12s,color .12s}
+.wf-vibe-strict button:hover{background:var(--wayfinder-hover);color:#ffffff}
+.wf-vibe-strict .is-on{background:rgba(71,127,255,.22);color:var(--wayfinder-accent-hi);border-color:var(--wayfinder-accent)}
+.wf-studio .wf-st-row{content-visibility:auto;contain-intrinsic-size:auto 57px}
+.wf-studio [hidden]{display:none!important}
+.wf-studio .wf-st-pane-table{flex:1}
+.wf-studio .wf-st-group{flex:none}
+.wf-vibe-layout{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:24px}
+.wf-vf-dialog .wf-st-actions .wf-st-btn{padding:10px 14px;font-size:12px;text-transform:none}
+.wf-vf-dialog .wf-cf-sort select{max-width:135px}
+.wf-vibe-icon{width:32px;height:32px;object-fit:contain}
+.wf-vibe-info{padding:24px;border-left:1px solid var(--wayfinder-border);background:var(--wayfinder-surface);border-radius:12px;font-size:13.5px;line-height:1.5;color:var(--wayfinder-sub)}
+.wf-vibe-info h3{color:var(--wayfinder-text);margin:14px 0 8px}
+.wf-vibe-info strong{color:var(--wayfinder-accent)}
+.wf-st-track .wf-st-meta{flex:1}
+.wf-studio.wf-removal{width:min(620px,94vw);height:auto;max-height:78vh}
+.wf-studio.wf-removal .wf-st-track{flex:none;padding:8px;border-top:1px solid var(--wayfinder-border)}
+
+@media(max-width:960px){
+  .wf-cf-grid{grid-template-columns:1fr}
+  .wf-gf-ctrl-card{grid-template-columns:1fr}
+  .wf-gf-sort-col{padding-right:0;border-right:0;padding-bottom:12px;border-bottom:1px solid var(--wayfinder-border)}
+}
+@media(max-width:860px){
+  .wf-st-split{grid-template-columns:1fr;overflow-y:auto}
+  .wf-st-pane{overflow:visible}
+  .wf-st-hide-sm{display:none}
+  .wf-studio .cols-dedupe{grid-template-columns:24px minmax(0,1fr) 140px 58px 78px}
+}
+@media(max-width:760px){
+  .wf-vibe-layout{grid-template-columns:1fr}
+  .wf-vibe-info{border:0;padding:12px}
+  .wf-vf-grid{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+  .wf-studio .cols-track{grid-template-columns:24px minmax(120px,1fr) 90px 38px 45px}
+  .wf-st-foot,.wf-st-toolbar,.wf-st-head{padding:10px 14px}
+}
 `;
   function injectStyles(doc = document) {
     const style = doc.createElement("style");
@@ -6031,16 +7211,8 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     return style;
   }
 
-  // src/ui/dom.js
-  function element(tag, text, className) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text) node.textContent = text;
-    return node;
-  }
-
   // src/ui/hud.js
-  function createHud() {
+  function createHud(metrics = []) {
     const stack = element("div", "", "wayfinder-stack");
     const active = /* @__PURE__ */ new Map();
     const banners = /* @__PURE__ */ new Map();
@@ -6241,18 +7413,34 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         }
         body.append(mainCard);
         if (ctx.uri) {
-          const filterCard = element("div", "", "wayfinder-hub-card");
-          filterCard.append(
-            element("h3", "Filter tracks"),
-            element("p", "Narrow this playlist by vibe, artist genre, BPM, energy, or release year.")
-          );
-          const fBtn = element("button", "Filter playlist", "wayfinder-hub-cta is-sec");
-          fBtn.onclick = () => {
-            closeHub();
-            ctx.onFilter?.();
+          let section = function(label) {
+            const group = element("details");
+            group.append(element("summary", label));
+            tools.append(group);
+            return group;
+          }, action = function(parent, label, run) {
+            const button = element("button", label);
+            button.type = "button";
+            button.onclick = () => {
+              closeHub();
+              run();
+            };
+            parent.append(button);
           };
-          filterCard.append(fBtn);
-          body.append(filterCard);
+          const tools = element("div", "", "wayfinder-hub-card wf-tools");
+          const sorts = section("Sort By");
+          for (const metric of metrics) action(sorts, metric.label, () => ctx.onSortShuffle?.(metric.id));
+          const quick = section("Quick Filters");
+          action(quick, "Remove Duplicates\u2026", () => ctx.onDedupe?.());
+          for (const [key, label] of [["unavailable", "Remove Unavailable\u2026"], ["artist", "One Track per Artist"], ["exclude", "Remove Liked"], ["only", "Liked Only"]]) {
+            action(quick, label, () => ctx.onCustomFilter?.(key));
+          }
+          const advanced = section("Advanced Filters");
+          action(advanced, "Vibe Filter", () => ctx.onVibeFilter?.());
+          action(advanced, "Genre Filter", () => ctx.onGenreFilter?.());
+          action(advanced, "Custom Filter", () => ctx.onCustomFilter?.());
+          action(tools, "Shuffle", () => ctx.onSortShuffle?.("shuffle"));
+          body.append(tools);
         }
       } else if (hubTab === "tune") {
         const tuneCard = element("div", "", "wayfinder-hub-card");
@@ -6501,7 +7689,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         const vibeBox = document.createElement("input");
         vibeBox.type = "checkbox";
         vibeBox.checked = !!current.groupByVibe;
-        vibeBox.style.cssText = "width:18px;height:18px;accent-color:#65dcff;cursor:pointer";
+        vibeBox.style.cssText = "width:18px;height:18px;accent-color:var(--wayfinder-accent);cursor:pointer";
         vibeField.append(vibeBox);
         const preview = element("div");
         const status = element("small", "", "wayfinder-status");
@@ -6560,176 +7748,2241 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     return confirm;
   }
 
-  // src/ui/filter-modal.js
-  function createFilterModal(WayfinderCore3, WayfinderFilter3) {
-    return function filterModal(snapshot, tracks, tagGenres) {
-      const dialog = element("dialog", "", "wayfinder-confirm wayfinder-filter");
-      dialog.setAttribute("aria-label", "Filter playlist");
-      const brand = element("div", "", "wayfinder-brand");
-      brand.append(element("i", "", "wayfinder-mark"), element("span", "Wayfinder \xB7 Filter playlist"));
-      const controls = element("div"), summary = element("div", "", "wayfinder-dna");
-      summary.setAttribute("aria-live", "polite");
-      const preview = element("div"), note = element("p"), footer = element("footer");
-      const back = element("button", "Cancel"), next = element("button", "Review");
-      footer.append(back, next);
-      dialog.append(brand, element("h2", snapshot.name), controls, summary, preview, note, footer);
+  // src/ui/genre-filter-modal.js
+  function createGenreFilterModal(WayfinderCore3, WayfinderFilter3, WayfinderSort3) {
+    return function genreFilterModal(snapshot, tracks, tagGenres) {
+      const dialog = element("dialog", "", "wf-studio wf-gf-dialog");
+      dialog.setAttribute("aria-label", "Genre Filter");
       let classified = WayfinderFilter3.classify(tracks, WayfinderCore3);
-      let closed = false, loading = false, review = null, result = null;
-      const vibes = /* @__PURE__ */ new Set(), genres = /* @__PURE__ */ new Set();
-      const vibeList = element("div", "", "wayfinder-pills wayfinder-vibes"), genreList = element("div", "", "wayfinder-pills");
-      const tags = element("button", "Load artist genres", "wayfinder-pill");
-      function choices(list, selected, values, names = {}) {
-        const counts = /* @__PURE__ */ new Map();
-        for (const v of values) if (v) counts.set(v, (counts.get(v) || 0) + 1);
-        for (const [id, n] of [...counts].sort((a, b) => b[1] - a[1])) {
-          const btn = element("button", (names[id] || id) + " \xB7 " + n, "wayfinder-pill");
-          btn.setAttribute("aria-pressed", "false");
-          btn.onclick = () => {
-            if (selected.has(id)) selected.delete(id);
-            else selected.add(id);
-            btn.setAttribute("aria-pressed", String(selected.has(id)));
-            btn.className = "wayfinder-pill" + (selected.has(id) ? " is-cur" : "");
-            update();
-          };
-          list.append(btn);
-        }
-        return counts.size;
+      let closed = false;
+      let loading = false;
+      let result = null;
+      const included = /* @__PURE__ */ new Set();
+      const excluded = /* @__PURE__ */ new Set();
+      let query = "";
+      let groupSimilar = true;
+      let filterNoise = true;
+      let matchAll = false;
+      let sortMetric = "original";
+      const head = element("div", "", "wf-st-head");
+      const headLeft = element("div", "", "wf-st-head-left");
+      headLeft.append(element("h2", "Genre Filter"), element("span", snapshot.name, "wf-st-pl-pill"));
+      const closeX = element("button", "\u2715", "wf-st-close");
+      closeX.type = "button";
+      closeX.setAttribute("aria-label", "Close");
+      head.append(headLeft, closeX);
+      const srcBar = element("div", "", "wf-gf-sources");
+      srcBar.append(element("span", "SOURCES:", "wf-gf-src-lbl"));
+      const srcPill = element("span", "Spotify (Artist) \xB7 Loading\u2026", "wf-gf-src-pill");
+      srcBar.append(srcPill);
+      const searchWrap = element("div", "", "wf-gf-search-row");
+      const searchInput = element("input", "", "wf-gf-search");
+      searchInput.type = "search";
+      searchInput.placeholder = "Search genres\u2026";
+      const clearBtn = element("button", "Clear", "wf-st-chip-btn");
+      clearBtn.type = "button";
+      searchWrap.append(searchInput, clearBtn);
+      const metaRow = element("div", "", "wf-gf-meta-row");
+      const selStatus = element("span", "No genres selected", "wf-gf-sel-txt");
+      const legend = element("div", "", "wf-gf-legend");
+      const legInc = element("span", "", "wf-gf-leg-item");
+      legInc.append(element("i", "", "wf-gf-dot is-green"), document.createTextNode("Left-click to include"));
+      const legExc = element("span", "", "wf-gf-leg-item");
+      legExc.append(element("i", "", "wf-gf-dot is-red"), document.createTextNode("Right-click to exclude"));
+      legend.append(legInc, legExc);
+      metaRow.append(selStatus, legend);
+      const box = element("div", "", "wf-gf-box");
+      const cloud = element("div", "", "wf-gf-cloud");
+      const boxFoot = element("div", "", "wf-gf-box-foot");
+      const totalLbl = element("span", `Total tracks: ${tracks.length} (${tracks.length})`);
+      const filtLbl = element("span", "Filtered tracks: 0");
+      boxFoot.append(totalLbl, filtLbl);
+      box.append(cloud, boxFoot);
+      const ctrlCard = element("div", "", "wf-gf-ctrl-card");
+      const sortCol = element("div", "", "wf-gf-sort-col");
+      sortCol.append(element("label", "Sort Order", "wf-gf-sort-lbl"));
+      const sortSelect = element("select", "", "wf-st-select");
+      const origOpt = element("option", "Original Order");
+      origOpt.value = "original";
+      sortSelect.append(origOpt);
+      for (const m of WayfinderSort3.SORT_METRICS) {
+        const opt = element("option", m.label);
+        opt.value = m.id;
+        sortSelect.append(opt);
       }
-      const labels = Object.fromEntries(WayfinderCore3.VIBE_ARCHETYPES.map((v) => [v.id, v.label]));
-      controls.append(
-        element("p", "Keep any selected vibe and any selected genre within your ranges."),
-        element("strong", "Estimated vibe"),
-        vibeList,
-        tags,
-        genreList
-      );
-      if (!choices(vibeList, vibes, classified.map((t) => t.vibe), labels))
-        vibeList.append(element("small", "Not enough audio data", "wayfinder-status"));
-      tags.onclick = async () => {
-        loading = tags.disabled = true;
-        update();
+      sortSelect.onchange = () => {
+        sortMetric = sortSelect.value;
+      };
+      sortCol.append(sortSelect);
+      const toggleCol = element("div", "", "wf-gf-toggle-col");
+      function makeSwitch(labelText, initial, onChange) {
+        const row = element("label", "", "wf-sw-row");
+        const txt = element("span", labelText);
+        const sw = element("span", "", "wf-sw");
+        const cb = element("input");
+        cb.type = "checkbox";
+        cb.checked = initial;
+        const track = element("span", "", "wf-sw-track");
+        sw.append(cb, track);
+        row.append(txt, sw);
+        cb.onchange = () => onChange(cb.checked);
+        return { row, cb };
+      }
+      const swGroup = makeSwitch("Group Similar Genres", groupSimilar, (v) => {
+        groupSimilar = v;
+        included.clear();
+        excluded.clear();
+        render();
+      });
+      const swNoise = makeSwitch("Filter Noise Tags", filterNoise, (v) => {
+        filterNoise = v;
+        render();
+      });
+      const swMatchAll = makeSwitch("Match All Selected", matchAll, (v) => {
+        matchAll = v;
+        render();
+      });
+      toggleCol.append(swGroup.row, swNoise.row, swMatchAll.row);
+      ctrlCard.append(sortCol, toggleCol);
+      const foot = element("div", "", "wf-gf-foot");
+      const queueBtn = element("button", "Add to Queue", "wf-st-btn is-ghost");
+      queueBtn.type = "button";
+      const modifyBtn = element("button", "Modify Current", "wf-st-btn is-sec");
+      modifyBtn.type = "button";
+      const createBtn = element("button", "Create Playlist", "wf-st-btn is-primary");
+      createBtn.type = "button";
+      foot.append(queueBtn, modifyBtn, createBtn);
+      dialog.append(head, srcBar, searchWrap, metaRow, box, ctrlCard, foot);
+      let latestState = null;
+      function normTrackGenres(t) {
+        let arr = t.genres || [];
+        if (filterNoise) arr = arr.filter((g) => !WayfinderFilter3.isNoiseGenre(g));
+        if (groupSimilar) arr = [...new Set(arr.map(WayfinderFilter3.groupGenre))];
+        return arr;
+      }
+      function render() {
+        const counts = /* @__PURE__ */ new Map();
+        for (const t of classified) {
+          for (const g of normTrackGenres(t)) counts.set(g, (counts.get(g) || 0) + 1);
+        }
+        const q = query.trim().toLowerCase();
+        const sorted = [...counts.entries()].filter(([g]) => !q || g.includes(q)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+        cloud.replaceChildren();
+        if (!sorted.length) {
+          cloud.append(element("div", loading ? "Scanning artist genres\u2026" : counts.size ? "No genres match your search." : "No artist genres available for these tracks.", "wf-st-empty"));
+        } else {
+          for (const [g, cnt] of sorted) {
+            const isInc = included.has(g), isExc = excluded.has(g);
+            const pill = element("button", "", "wf-gf-pill" + (isInc ? " is-inc" : isExc ? " is-exc" : ""));
+            pill.type = "button";
+            pill.append(element("span", g), element("b", String(cnt)));
+            pill.onclick = () => {
+              excluded.delete(g);
+              if (included.has(g)) included.delete(g);
+              else included.add(g);
+              render();
+            };
+            pill.oncontextmenu = (e) => {
+              e.preventDefault();
+              included.delete(g);
+              if (excluded.has(g)) excluded.delete(g);
+              else excluded.add(g);
+              render();
+            };
+            cloud.append(pill);
+          }
+        }
+        const active = included.size > 0 || excluded.size > 0;
+        const parts = [];
+        if (included.size) parts.push(`${included.size} included`);
+        if (excluded.size) parts.push(`${excluded.size} excluded`);
+        selStatus.textContent = parts.length ? parts.join(" \xB7 ") : "No genres selected";
+        clearBtn.disabled = !active;
+        const rules = {
+          genres: [...included],
+          excludeGenres: [...excluded],
+          genreMatchAll: matchAll,
+          groupSimilarGenres: groupSimilar,
+          filterNoiseTags: filterNoise
+        };
+        const { keep, remove, unknown } = WayfinderFilter3.evaluate(classified, rules);
+        const unknownSet = new Set(unknown.map((t) => t.uid));
+        const matches = active ? keep.filter((t) => !unknownSet.has(t.uid)) : [];
+        latestState = { rules, classified, keep, remove, unknown, matches };
+        const taggedCount = classified.filter((t) => (t.genres || []).length > 0).length;
+        totalLbl.textContent = `Total tracks: ${tracks.length} (${taggedCount} tagged)`;
+        filtLbl.textContent = `Filtered tracks: ${matches.length}`;
+        queueBtn.disabled = loading || !active || !matches.length;
+        modifyBtn.disabled = loading || !active || !matches.length || !remove.length || !snapshot.canEdit;
+        createBtn.disabled = loading || !active || !matches.length;
+      }
+      function submit(destination) {
+        if (!latestState) return;
+        const tagSummary = [...included].slice(0, 3).join(", ");
+        const copyTitle = `${snapshot.name} \xB7 ${tagSummary || "Genre Filter"}`.slice(0, 100);
+        result = {
+          existing: destination === "existing",
+          destination,
+          name: copyTitle,
+          sortMetric,
+          classified: latestState.classified,
+          rules: latestState.rules,
+          keep: latestState.keep,
+          remove: latestState.remove,
+          unknown: latestState.unknown
+        };
+        dialog.close();
+      }
+      clearBtn.onclick = () => {
+        included.clear();
+        excluded.clear();
+        render();
+      };
+      searchInput.oninput = () => {
+        query = searchInput.value;
+        render();
+      };
+      closeX.onclick = () => dialog.close();
+      queueBtn.onclick = () => !queueBtn.disabled && submit("queue");
+      modifyBtn.onclick = () => !modifyBtn.disabled && submit("existing");
+      createBtn.onclick = () => !createBtn.disabled && submit("copy");
+      render();
+      document.body.append(dialog);
+      (async () => {
+        if (!tagGenres) {
+          srcPill.textContent = "Spotify (Artist)";
+          return;
+        }
+        loading = true;
+        render();
         try {
           const tagged = await tagGenres(tracks, (n, total) => {
-            tags.textContent = "Reading artists \xB7 " + n + " / " + total;
+            if (!closed) srcPill.textContent = `Spotify (Artist) \xB7 ${n}/${total}`;
           }, () => closed);
           if (closed) return;
           classified = WayfinderFilter3.classify(tagged, WayfinderCore3);
-          tags.textContent = choices(genreList, genres, classified.flatMap((t) => t.genres)) ? "Artist genres" : "No artist genres available";
+          srcPill.textContent = "Spotify (Artist)";
+          srcPill.className = "wf-gf-src-pill is-ready";
         } catch {
-          tags.textContent = "Genres unavailable \xB7 Retry";
-          tags.disabled = false;
+          if (!closed) srcPill.textContent = "Spotify (Artist) \xB7 Unavailable";
         } finally {
           loading = false;
-          if (!closed) update();
+          if (!closed) render();
         }
+      })();
+      return new Promise((resolve) => {
+        dialog.onclose = () => {
+          closed = true;
+          dialog.remove();
+          resolve(result);
+        };
+        dialog.showModal();
+      });
+    };
+  }
+
+  // src/ui/track-art.js
+  function trackArt(track, play) {
+    const art = element(track.albumImage ? "img" : "div", "", "wf-st-art");
+    if (track.albumImage) {
+      art.src = track.albumImage;
+      art.alt = "";
+      art.loading = "lazy";
+    }
+    if (!play || track.unavailable) return art;
+    const button = element("button", "", "wf-art-play");
+    button.type = "button";
+    button.title = "Play " + (track.title || "track") + " in Spotify";
+    button.setAttribute("aria-label", button.title);
+    button.append(art, element("span", "\u25B6"));
+    button.onclick = () => play(track.uri);
+    return button;
+  }
+
+  // src/ui/vibe-profiles.js
+  var flameSvg = `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="currentColor"><path fill-rule="evenodd" d="M12.963 2.286a.75.75 0 00-1.071-.136 9.742 9.742 0 00-3.539 6.177A7.547 7.547 0 016.648 6.61a.75.75 0 00-1.152.082A9 9 0 1015.68 4.534a7.46 7.46 0 01-2.717-2.248zM15.75 14.25a3.75 3.75 0 11-7.313-1.172c.628.46 1.354.81 2.133 1a5.99 5.99 0 011.925-3.545 3.75 3.75 0 013.255 3.717z" clip-rule="evenodd" /></svg>`;
+  var partyIconSvg = `<svg viewBox="21 0 512 512" width="95%" height="95%" fill="currentColor"><path d="M337.329,83.426c4.776-8.208,7.714-17.614,7.714-27.774C345.043,24.968,320.076,0,289.391,0s-55.652,24.968-55.652,55.652c0,10.16,2.938,19.566,7.714,27.774C144.795,105.331,72.348,191.767,72.348,294.957C72.348,414.635,169.712,512,289.391,512s217.043-97.365,217.043-217.043C506.435,191.767,433.988,105.331,337.329,83.426zM352.701,178.087h-46.614v-62.325C323.399,124.578,340.243,146.489,352.701,178.087zM126.013,211.478h55.21c-4.532,20.736-7.335,43.193-8.262,66.783h-66.376C108.75,254.378,115.557,231.858,126.013,211.478zM126.012,378.435c-10.455-20.38-17.262-42.9-19.427-66.783h66.376c0.927,23.59,3.73,46.047,8.261,66.783H126.012zM147.834,411.826h42.673c6.47,19.102,14.432,36.195,23.729,50.524C188.414,450.708,165.677,433.398,147.834,411.826zM272.696,474.151c-17.312-8.816-34.156-30.727-46.614-62.325h46.614V474.151zM272.696,278.261h-66.36c1.043-24.363,4.353-46.755,9.275-66.783h57.085V278.261zM272.696,178.087h-46.614c12.458-31.598,29.302-53.508,46.614-62.325V178.087zM289.391,77.913c-12.277,0-22.261-9.984-22.261-22.261c0-12.277,9.984-22.261,22.261-22.261s22.261,9.984,22.261,22.261C311.652,67.929,301.668,77.913,289.391,77.913zM306.087,474.151v-62.325h46.614C340.243,443.424,323.399,465.335,306.087,474.151zM363.172,378.435h-57.085v-66.783h66.36C371.404,336.016,368.094,358.407,363.172,378.435zM306.087,278.261v-66.783h57.085c4.923,20.028,8.232,42.419,9.275,66.783H306.087zM364.545,127.563c25.824,11.642,48.561,28.953,66.403,50.524h-42.674C381.804,158.985,373.842,141.892,364.545,127.563zM397.559,378.435c4.532-20.736,7.335-43.193,8.262-66.783h66.376c-2.165,23.883-8.972,46.403-19.428,66.783H397.559zM89.044,77.913H72.348V61.217c0-9.223-7.473-16.696-16.696-16.696c-9.223,0-16.696,7.473-16.696,16.696v16.696H22.261c-9.223,0-16.696,7.473-16.696,16.696s7.473,16.696,16.696,16.696h16.696V128c0,9.223,7.473,16.696,16.696,16.696c9.223,0,16.696-7.473,16.696-16.696v-16.696h16.696c9.223,0,16.696-7.473,16.696-16.696S98.266,77.913,89.044,77.913z"/></svg>`;
+  var focusIconSvg = `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none"><g stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="16" y="12" width="4" height="7" rx="2" fill="currentColor"/><rect x="4" y="12" width="4" height="7" rx="2" fill="currentColor"/><path d="M20 16v-3C20 10.6131 19.1571 8.32387 17.6569 6.63604 16.1566 4.94821 14.1217 4 12 4 9.87827 4 7.84344 4.94821 6.34315 6.63604 4.84286 8.32387 4 10.6131 4 13v3"/></g></svg>`;
+  var chillIconSvg = `<svg viewBox="0 0 24 24" width="95%" height="95%" fill="currentColor"><rect x="4" y="5" width="16" height="9" rx="2"/><rect x="2" y="12" width="20" height="5" rx="1.5"/><path d="M5 17v2a1 1 0 0 0 2 0v-2zm12 0v2a1 1 0 0 0 2 0v-2z"/></svg>`;
+  var driveIconSvg = `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="currentColor"><path d="M18.92 6.01C18.72 5.42 18.16 5 17.5 5h-11c-.66 0-1.21.42-1.42 1.01L3 12v8c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h12v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-8l-2.08-5.99zM6.5 16c-.83 0-1.5-.67-1.5-1.5S5.67 13 6.5 13s1.5.67 1.5 1.5S7.33 16 6.5 16zm11 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zM5 11l1.5-4.5h11L19 11H5z"/></svg>`;
+  var morningIconSvg = `<svg viewBox="-1.5 0 24 24" width="95%" height="95%" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M14.032 5H5.96802C5.52939 4.99999 5.15087 4.99998 4.83762 5.02135C4.50779 5.04386 4.17788 5.09336 3.85195 5.22836C3.11687 5.53285 2.53285 6.11687 2.22836 6.85195C2.09336 7.17788 2.04386 7.50779 2.02135 7.83762C1.99998 8.15087 1.99999 8.52934 2 8.96797V15.6667C2 17.7784 2.16809 19.6089 3.56583 20.7366C4.24347 21.2833 5.11558 21.5861 6.14322 21.7617C7.17262 21.9377 8.44648 22 10 22C11.5535 22 12.8274 21.9377 13.8568 21.7617C14.8844 21.5861 15.7565 21.2833 16.4342 20.7366C17.528 19.8541 17.8688 18.5412 17.9652 17H19C20.6569 17 22 15.6569 22 14V11C22 9.34315 20.6569 8 19 8H17.9877C17.9852 7.94407 17.9822 7.88994 17.9787 7.83762C17.9561 7.50779 17.9066 7.17788 17.7716 6.85195C17.4672 6.11687 16.8831 5.53285 16.1481 5.22836C15.8221 5.09336 15.4922 5.04386 15.1624 5.02135C14.8491 4.99998 14.4706 4.99999 14.032 5ZM18 10V15H19C19.5523 15 20 14.5523 20 14V11C20 10.4477 19.5523 10 19 10H18Z"/></svg>`;
+  var gamingIconSvg = `<svg viewBox="0 0 24 24" width="95%" height="95%" fill="currentColor"><path d="M21.986 9.74a3.193 3.193 0 0 0-.008-.088A5.003 5.003 0 0 0 17 5H7a4.97 4.97 0 0 0-4.987 4.737c-.01.079-.013.161-.013.253v6.51c0 .925.373 1.828 1.022 2.476A3.524 3.524 0 0 0 5.5 20c1.8 0 2.504-1 3.5-3 .146-.292.992-2 3-2 1.996 0 2.853 1.707 3 2 1.004 2 1.7 3 3.5 3 .925 0 1.828-.373 2.476-1.022A3.524 3.524 0 0 0 22 16.5V10c0-.095-.004-.18-.014-.26zM7 12.031a2 2 0 1 1-.001-3.999A2 2 0 0 1 7 12.031zm10-5a1 1 0 1 1 0 2 1 1 0 1 1 0-2zm-2 4a1 1 0 1 1 0-2 1 1 0 1 1 0 2zm2 2a1 1 0 1 1 0-2 1 1 0 1 1 0 2zm2-2a1 1 0 1 1 0-2 1 1 0 1 1 0 2z"/></svg>`;
+  var rainyIconSvg = `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none"><path fill-rule="evenodd" d="M6 14H18C19.6569 14 21 12.6569 21 11 21 9.34315 19.6569 8 18 8 17.36 8 16.826 7.53873 16.5639 6.95481 15.7822 5.21307 14.0328 4 12 4 9.96722 4 8.21776 5.21308 7.43606 6.95481 7.17399 7.53873 6.64004 8 6 8 4.34315 8 3 9.34315 3 11 3 12.6569 4.34315 14 6 14Z" fill="currentColor"/><path d="M12 19V17M17 20V17M7 21V17" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+  var pregameIconSvg = `<svg viewBox="0 -64 640 640" width="95%" height="95%" fill="currentColor"><path d="M639.4 433.6c-8.4-20.4-31.8-30.1-52.2-21.6l-22.1 9.2-38.7-101.9c47.9-35 64.8-100.3 34.5-152.8L474.3 16c-8-13.9-25.1-19.7-40-13.6L320 49.8 205.7 2.4c-14.9-6.2-32-.3-40 13.6L79.1 166.5C48.9 219 65.7 284.3 113.6 319.2L74.9 421.1l-22.1-9.2c-20.4-8.5-43.7 1.2-52.2 21.6-1.7 4.1.2 8.8 4.3 10.5l162.3 67.4c4.1 1.7 8.7-.2 10.4-4.3 8.4-20.4-1.2-43.8-21.6-52.3l-22.1-9.2L173.3 342c4.4.5 8.8 1.3 13.1 1.3 51.7 0 99.4-33.1 113.4-85.3l20.2-75.4 20.2 75.4c14 52.2 61.7 85.3 113.4 85.3 4.3 0 8.7-.8 13.1-1.3L506 445.6l-22.1 9.2c-20.4 8.5-30.1 31.9-21.6 52.3 1.7 4.1 6.4 6 10.4 4.3L635.1 444c4-1.7 6-6.3 4.3-10.4zM275.9 162.1l-112.1-46.5 36.5-63.4 94.5 39.2-18.9 70.7zm88.2 0l-18.9-70.7 94.5-39.2 36.5 63.4-112.1 46.5z"/></svg>`;
+  var VIBE_DEFS = [
+    { id: "workout", label: "Hype / Adrenaline", icon: flameSvg, color: "#D16666", desc: "High energy, fast tempo, and a heavy beat to get your adrenaline pumping and keep you energized.", long_desc: "Focuses on high energy, fast tempos, and strong rhythmic elements. Tracks with heavy beats and intense drops perfect for feeling unstoppable, powering through tasks, or intense exercise." },
+    { id: "party", label: "Party / Dance", icon: partyIconSvg, color: "#D4B856", desc: "Highly danceable, upbeat, and positive tracks perfectly picked to energize a room or boost your mood.", long_desc: "Highly danceable and always upbeat tracks. Features high valence (happiness) and steady beats to keep the energy high and the vibes entirely positive." },
+    { id: "focus", label: "Focus / Study", icon: focusIconSvg, color: "#9B5DE5", desc: "Instrumental, calm, and steady background tracks designed to help you concentrate without distractions.", long_desc: "Instrumental-heavy or low-speech tracks with steady, non-distracting energy. Avoids sudden loud changes to maintain a calm, focused environment." },
+    { id: "chill", label: "Chill / Relax", icon: chillIconSvg, color: "#60B080", desc: "Gentle, acoustic-leaning, and relaxed tracks creating a peaceful atmosphere to comfortably wind down to.", long_desc: "Low energy, gentle, and relaxing tracks. Often features acoustic elements or soft synths with a positive, pleasant feel to help you comfortably wind down." },
+    { id: "drive", label: "Late Night Drive", icon: driveIconSvg, color: "#6090C0", desc: "Moderate energy with a steady, rhythmic beat perfect for long drives or night-time focus.", long_desc: "Moderate, steady energy with a consistent beat. Perfectly balances focus and relaxation for long, late-night drives without being too intense." },
+    { id: "morning", label: "Morning Coffee", icon: morningIconSvg, color: "#E28743", desc: "Positive, mild-tempo, and warm acoustic-friendly vibes to gently lift your spirits.", long_desc: "Mild-tempo, acoustic-friendly tracks with high valence. Creates a warm, positive, and gentle atmosphere to start your day off right or instantly lift your mood." },
+    { id: "gaming", label: "Gaming / Cyber", icon: gamingIconSvg, color: "#00F0FF", desc: "Fast-paced, electronic-heavy, and intense tracks built for highly competitive or immersive gaming sessions.", long_desc: "Fast-paced, electronic-heavy, and immersive. Features high intensity and synthetic beats, built for competitive matches or deep cyber/sci-fi sessions." },
+    { id: "rainy", label: "Rainy / Melancholy", icon: rainyIconSvg, color: "#4A6FA5", desc: "Sad, slow-tempo, and moody tracks ideal for quiet, thoughtful moments or a grey day.", long_desc: "Low energy combined with low valence. Moody, sad, and thoughtful tracks ideal for quiet moments or staying indoors on a rainy day." },
+    { id: "pregame", label: "Festival / Anthem", icon: pregameIconSvg, color: "#F15BB5", desc: "Very high energy and highly danceable tracks with massive drops designed to bring pure excitement.", long_desc: "Very high energy and highly danceable. Build-up hype tracks with massive drops and driving beats designed to bring pure joy, excitement, and festival-level energy." }
+  ];
+
+  // src/ui/vibe-filter-modal.js
+  function createVibeFilterModal(WayfinderCore3, WayfinderFilter3, WayfinderSort3) {
+    return function vibeFilterModal(snapshot, tracks) {
+      const dialog = element("dialog", "", "wf-studio wf-vf-dialog");
+      dialog.setAttribute("aria-label", "Vibe Filter");
+      const classified = tracks.map((t) => ({ ...t, filterScores: WayfinderCore3.filterVibeScores(t) }));
+      let selectionMode = "grid";
+      let result = null;
+      let activeTab = "grid";
+      let strictness = "balanced";
+      let sortMetric = "original";
+      let sortDir = "desc";
+      let searchQuery = "";
+      const selectedVibes = /* @__PURE__ */ new Set();
+      const mixerPct = /* @__PURE__ */ Object.create(null);
+      let mixerLimit = "";
+      const vibeDefs = VIBE_DEFS;
+      const vibeLabels = Object.fromEntries(vibeDefs.map((v) => [v.id, v.label]));
+      const vibeCounts = /* @__PURE__ */ new Map();
+      function icon(v) {
+        const img = element("img", "", "wf-vibe-icon");
+        img.alt = "";
+        img.src = "data:image/svg+xml," + encodeURIComponent(v.icon.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ').replaceAll("currentColor", v.color));
+        return img;
+      }
+      const head = element("div", "", "wf-st-head");
+      const headLeft = element("div", "", "wf-st-head-left");
+      headLeft.append(element("h2", "Vibe Filter"), element("span", snapshot.name, "wf-st-pl-pill"));
+      const closeX = element("button", "\u2715", "wf-st-close");
+      closeX.type = "button";
+      head.append(headLeft, closeX);
+      const navBar = element("div", "", "wf-cf-nav");
+      const tabBtns = {};
+      for (const [id, lbl] of [["grid", "Grid"], ["mixer", "Mixer"], ["tracks", "Tracklist"]]) {
+        const btn = element("button", lbl, "wf-cf-tab" + (id === activeTab ? " is-active" : ""));
+        btn.type = "button";
+        btn.onclick = () => {
+          activeTab = id;
+          if (id !== "tracks") selectionMode = id;
+          for (const [k, b] of Object.entries(tabBtns)) b.className = "wf-cf-tab" + (k === activeTab ? " is-active" : "");
+          renderBody();
+        };
+        tabBtns[id] = btn;
+        navBar.append(btn);
+      }
+      const body = element("div", "", "wf-st-body");
+      const foot = element("div", "", "wf-cf-foot");
+      const sortWrap = element("div", "", "wf-cf-sort");
+      sortWrap.append(element("span", "Sort By:"));
+      const sortSelect = element("select", "", "wf-st-select");
+      const o0 = element("option", "Original Order");
+      o0.value = "original";
+      sortSelect.append(o0);
+      for (const m of WayfinderSort3.SORT_METRICS) {
+        const opt = element("option", m.label);
+        opt.value = m.id;
+        sortSelect.append(opt);
+      }
+      sortSelect.onchange = () => {
+        sortMetric = sortSelect.value;
+        if (activeTab === "tracks") renderBody();
       };
-      const fields = [];
-      for (const [key, label, scale] of [["Bpm", "BPM", 1], ["Energy", "Energy %", 100], ["Year", "Year", 1]]) {
-        const row = element("div", "", "wayfinder-range");
-        row.append(element("strong", label));
-        for (const bound of ["min", "max"]) {
-          const input = element("input");
-          input.type = "number";
-          input.step = key === "Bpm" ? "any" : "1";
-          input.placeholder = bound;
-          input.setAttribute("aria-label", label + " " + bound);
-          input.oninput = () => update();
-          row.append(input);
-          fields.push({ input, key: bound + key, scale });
-        }
-        controls.append(row);
+      const dirBtn = element("button", "\u2193", "wf-cf-dir-btn");
+      dirBtn.type = "button";
+      dirBtn.onclick = () => {
+        sortDir = sortDir === "desc" ? "asc" : "desc";
+        if (activeTab === "tracks") renderBody();
+        dirBtn.textContent = sortDir === "desc" ? "\u2193" : "\u2191";
+      };
+      sortWrap.append(sortSelect, dirBtn);
+      const summaryEl = element("div", "", "wf-cf-summary");
+      const actions = element("div", "", "wf-st-actions");
+      const queueBtn = element("button", "Add to Queue", "wf-st-btn is-ghost");
+      queueBtn.type = "button";
+      const modifyBtn = element("button", "Modify Current", "wf-st-btn is-sec");
+      modifyBtn.type = "button";
+      const createBtn = element("button", "Create New Playlist", "wf-st-btn is-primary");
+      createBtn.type = "button";
+      actions.append(queueBtn, modifyBtn, createBtn);
+      foot.append(sortWrap, summaryEl, actions);
+      dialog.append(head, navBar, body, foot);
+      function fmtTotalDur(list) {
+        const ms = list.reduce((s, t) => s + (Number.isFinite(t.durationMs) ? t.durationMs : 0), 0);
+        const mins = Math.round(ms / 6e4);
+        const h = Math.floor(mins / 60);
+        const m = mins % 60;
+        return h ? `${h}h ${m}m` : `${m}m`;
       }
-      const target = element("select"), targetRow = element("label", "Destination");
-      for (const [value, text] of [["copy", "New playlist"], ["existing", "Current playlist"]]) {
-        const option = element("option", text);
-        option.value = value;
-        option.disabled = value === "existing" && !snapshot.canEdit;
-        target.append(option);
-      }
-      target.onchange = () => update();
-      targetRow.append(target);
-      const name = element("input"), nameRow = element("label", "Name");
-      name.type = "text";
-      name.maxLength = 100;
-      name.value = (snapshot.name + " \xB7 Filtered").slice(0, 100);
-      name.oninput = () => update();
-      nameRow.append(name);
-      controls.append(targetRow, nameRow);
-      const tracksByUid = new Set(tracks.map((t) => t.uid));
-      const other = snapshot.items.filter((t) => !tracksByUid.has(t.uid));
-      function update() {
-        const existing = target.value === "existing";
-        nameRow.style.display = existing ? "none" : "";
-        const rules = { vibes: [...vibes], genres: [...genres] };
-        next.disabled = true;
-        note.textContent = existing ? "Unclassified entries stay in place. Review removals before saving." : "Only matches are copied. The copy gets new dates and attribution.";
-        try {
-          for (const { input, key, scale } of fields) {
-            if (input.validity?.badInput || input.validity?.stepMismatch) throw Error("Check your ranges");
-            if (input.value) rules[key] = Number(input.value) / scale;
+      let latestState = null;
+      function computeState() {
+        const rules = { vibeStrictness: strictness };
+        if (selectionMode === "mixer") {
+          const activeMixer = {};
+          for (const [k, v] of Object.entries(mixerPct)) if (v > 0) activeMixer[k] = v;
+          if (Object.keys(activeMixer).length) {
+            rules.vibeMixer = activeMixer;
+            if (Number(mixerLimit) > 0) rules.mixerLimit = Number(mixerLimit);
           }
-          const { keep, remove, unknown } = WayfinderFilter3.evaluate(classified, rules);
-          const matches = keep.length - unknown.length;
-          summary.textContent = matches + " matches \xB7 " + remove.length + " outside \xB7 " + (unknown.length + other.length) + " unclassified";
-          next.disabled = loading || !matches || (existing ? !remove.length || !snapshot.canEdit : !name.value.trim()) || !vibes.size && !genres.size && Object.keys(rules).length === 2;
-          return { existing, name: name.value.trim(), classified, rules, keep, remove, unknown };
-        } catch (e) {
-          summary.textContent = e.message;
+        } else {
+          rules.vibes = [...selectedVibes];
+        }
+        const active = Boolean(rules.vibes?.length || rules.vibeMixer);
+        const { keep, remove, unknown } = WayfinderFilter3.evaluate(classified, rules);
+        const unknownSet = new Set(unknown.map((t) => t.uid));
+        const matches = keep.filter((t) => !unknownSet.has(t.uid));
+        latestState = { rules, active, keep, remove, unknown, matches };
+        summaryEl.replaceChildren();
+        const cntB = element("b", String(matches.length), "is-green");
+        const durB = element("b", fmtTotalDur(matches), "is-green");
+        summaryEl.append(
+          cntB,
+          document.createTextNode(` / ${tracks.length} tracks`),
+          element("span", "|", "wf-cf-sep"),
+          durB,
+          document.createTextNode(` / ${fmtTotalDur(tracks)}`)
+        );
+        queueBtn.disabled = !active || !matches.length;
+        modifyBtn.disabled = !active || !matches.length || !remove.length || !snapshot.canEdit;
+        createBtn.disabled = !active || !matches.length;
+        return latestState;
+      }
+      function renderBody() {
+        const threshold = { broad: 0.4, balanced: 0.6, strict: 0.8 }[strictness];
+        for (const v of vibeDefs) vibeCounts.set(v.id, classified.filter((t) => t.filterScores?.[v.id] >= threshold).length);
+        const state = computeState();
+        body.replaceChildren();
+        if (activeTab !== "tracks") {
+          const topRow = element("div", "", "wf-vf-bar");
+          topRow.append(element("span", "Vibe Match Strictness Level", "wf-st-sec-title"));
+          const seg = element("div", "", "wf-vibe-strict");
+          for (const [id, lbl] of [["broad", "Broad"], ["balanced", "Balanced"], ["strict", "Strict"]]) {
+            const b = element("button", lbl + " Match", strictness === id ? "is-on" : "");
+            b.type = "button";
+            b.onclick = () => {
+              strictness = id;
+              renderBody();
+            };
+            seg.append(b);
+          }
+          const clearBtn = element("button", "Clear Selection", "wf-st-chip-btn");
+          clearBtn.type = "button";
+          clearBtn.disabled = !selectedVibes.size;
+          clearBtn.onclick = () => {
+            selectedVibes.clear();
+            renderBody();
+          };
+          if (activeTab === "grid") topRow.append(clearBtn);
+          body.append(topRow, seg);
+        }
+        if (activeTab === "grid") {
+          let showInfo = function(v) {
+            panel.replaceChildren(icon(v), element("h3", v.label), element("p", v.long_desc), element("strong", vibeCounts.get(v.id) + " matching tracks"));
+          };
+          const grid = element("div", "", "wf-vf-grid");
+          const orderedVibes = vibeDefs;
+          for (const v of orderedVibes) {
+            const cnt = vibeCounts.get(v.id) || 0;
+            const card = element("button", "", "wf-vf-card" + (selectedVibes.has(v.id) ? " is-on" : ""));
+            card.type = "button";
+            card.disabled = cnt === 0 && !selectedVibes.has(v.id);
+            const top = element("div", "", "wf-vf-card-top");
+            top.append(element("strong", v.label), element("span", String(cnt), "wf-vf-cnt"));
+            card.append(icon(v), top);
+            card.setAttribute("aria-pressed", String(selectedVibes.has(v.id)));
+            card.onmouseenter = card.onfocus = () => showInfo(v);
+            card.onclick = () => {
+              if (selectedVibes.has(v.id)) selectedVibes.delete(v.id);
+              else selectedVibes.add(v.id);
+              renderBody();
+            };
+            grid.append(card);
+          }
+          const panel = element("aside", "", "wf-vibe-info");
+          showInfo(vibeDefs.find((v) => selectedVibes.has(v.id)) || vibeDefs[0]);
+          const layout = element("div", "", "wf-vibe-layout");
+          layout.append(grid, panel);
+          body.append(layout);
+        } else if (activeTab === "mixer") {
+          const bar = element("div", "", "wf-vf-bar");
+          const totalPct = Object.values(mixerPct).reduce((s, n) => s + (Number(n) || 0), 0);
+          bar.append(element("span", `Total Mix Allocation: ${totalPct}%`, "wf-st-sec-title"));
+          const limitIn = element("input", "", "wf-st-input");
+          limitIn.type = "number";
+          limitIn.min = "1";
+          limitIn.style.width = "210px";
+          limitIn.placeholder = "Target track count (optional)";
+          limitIn.value = mixerLimit;
+          limitIn.oninput = () => {
+            mixerLimit = limitIn.value;
+            computeState();
+          };
+          const resetBtn = element("button", "Reset Mixer", "wf-st-chip-btn");
+          resetBtn.type = "button";
+          resetBtn.onclick = () => {
+            for (const k of Object.keys(mixerPct)) mixerPct[k] = 0;
+            mixerLimit = "";
+            renderBody();
+          };
+          bar.append(limitIn, resetBtn);
+          const list = element("div", "", "wf-vf-mixer");
+          const present = vibeDefs.filter((v) => (vibeCounts.get(v.id) || 0) > 0 || mixerPct[v.id]).sort((a, b) => (vibeCounts.get(b.id) || 0) - (vibeCounts.get(a.id) || 0));
+          for (const v of present) {
+            const val = Number(mixerPct[v.id] || 0);
+            const row = element("div", "", "wf-vf-mix-row");
+            const info = element("div", "", "wf-vf-mix-info");
+            info.append(icon(v), element("strong", v.label), element("small", `${vibeCounts.get(v.id)} tracks`));
+            const slider = element("input", "", "wf-slider");
+            slider.type = "range";
+            slider.min = "0";
+            slider.max = "100";
+            slider.step = "1";
+            slider.setAttribute("aria-label", v.label);
+            slider.value = String(val);
+            const pctEl = element("span", `${val}%`, "wf-vf-mix-pct");
+            slider.oninput = () => {
+              mixerPct[v.id] = Number(slider.value);
+              pctEl.textContent = `${slider.value}%`;
+              const tot = Object.values(mixerPct).reduce((s, n) => s + (Number(n) || 0), 0);
+              bar.firstChild.textContent = `Total Mix Allocation: ${tot}%`;
+              computeState();
+            };
+            row.append(info, slider, pctEl);
+            list.append(row);
+          }
+          body.append(bar, list);
+        } else {
+          const sRow = element("div", "", "wf-vf-bar");
+          const sIn = element("input", "", "wf-st-search");
+          sIn.type = "search";
+          sIn.placeholder = "Search matched tracks\u2026";
+          sIn.value = searchQuery;
+          sIn.oninput = () => {
+            searchQuery = sIn.value;
+            const cursor = sIn.selectionStart;
+            renderBody();
+            const next = body.querySelector("input[type=search]");
+            next.focus();
+            next.setSelectionRange(cursor, cursor);
+          };
+          sRow.append(sIn);
+          const tbl = element("div", "", "wf-st-pane-table");
+          const thead = element("div", "", "wf-st-thead cols-track");
+          thead.append(element("span", "#"), element("span", "Track"), element("span", "Vibe \xB7 BPM"), element("span", "Energy"), element("span", "Duration"));
+          const scroll = element("div", "", "wf-st-pane-scroll");
+          const q = searchQuery.trim().toLowerCase();
+          let shown = 0;
+          const preview = sortMetric === "original" ? state.matches : WayfinderSort3.sortOrder(state.matches, { metric: sortMetric, direction: sortDir }).order.map((i) => state.matches[i]);
+          for (let i = 0; i < preview.length; i++) {
+            const t = preview[i];
+            if (q && ![t.title, ...t.artists || [], t.albumName].filter(Boolean).join(" ").toLowerCase().includes(q)) continue;
+            shown++;
+            const row = element("div", "", "wf-st-row cols-track");
+            const idxEl = element("span", String(i + 1), "wf-st-num");
+            idxEl.style.textAlign = "left";
+            const trackCell = element("div", "", "wf-st-track");
+            const art = trackArt(t, snapshot.playTrack);
+            const meta = element("div", "", "wf-st-meta");
+            meta.append(element("span", t.title || t.uri, "wf-st-title"), element("span", [t.artists?.join(", "), t.albumName].filter(Boolean).join(" \xB7 "), "wf-st-sub"));
+            trackCell.append(art, meta);
+            const vb = element("span", "", "wf-st-num");
+            if (t.filterScores) vb.append(element("span", vibeLabels[Object.keys(t.filterScores || {}).sort((a, b) => t.filterScores[b] - t.filterScores[a])[0]] || t.vibe, "wf-st-badge is-vibe"));
+            if (t.bpm) vb.append(document.createTextNode(" " + Math.round(t.bpm)));
+            const en = element("span", t.energy != null ? `${Math.round(t.energy * 100)}%` : "\u2014", "wf-st-num is-green");
+            const dur = element("span", WayfinderSort3.formatDuration(t.durationMs), "wf-st-num");
+            row.append(idxEl, trackCell, vb, en, dur);
+            scroll.append(row);
+          }
+          if (!shown) scroll.append(element("div", "No matching tracks yet. Select vibes in Vibe Grid or Vibe Mixer.", "wf-st-empty"));
+          tbl.append(thead, scroll);
+          body.append(sRow, tbl);
         }
       }
-      function showGroup(label, rows, open) {
-        if (!rows.length) return;
-        const group = element("details"), list = element("div", "", "wayfinder-review");
-        group.open = open;
-        group.append(element("summary", label + " \xB7 " + rows.length), list);
-        for (const t of rows) {
-          const row = element("div", t.title || t.name || t.uri);
-          row.append(element("small", [
-            t.artists?.map((a) => a.name || a).join(", "),
-            labels[t.vibe],
-            t.genres?.join(", "),
-            t.bpm && Math.round(t.bpm) + " BPM",
-            t.energy != null && Math.round(t.energy * 100) + "% energy",
-            t.year
-          ].filter(Boolean).join(" \xB7 ")));
-          list.append(row);
-        }
-        preview.append(group);
+      function submit(destination) {
+        if (!latestState) return;
+        const names = (selectionMode === "grid" ? [...selectedVibes] : []).map((id) => vibeLabels[id] || id).slice(0, 3).join(", ");
+        result = {
+          existing: destination === "existing",
+          destination,
+          name: `${snapshot.name} \xB7 ${names || "Vibe Mix"}`.slice(0, 100),
+          sortMetric,
+          sortDir,
+          classified,
+          rules: latestState.rules,
+          keep: latestState.keep,
+          remove: latestState.remove,
+          unknown: latestState.unknown
+        };
+        dialog.close();
       }
-      back.onclick = () => {
-        if (!review) return dialog.close();
-        review = null;
-        preview.replaceChildren();
-        controls.hidden = false;
-        back.textContent = "Cancel";
-        next.textContent = "Review";
-        next.style.background = "";
-        update();
-      };
-      next.onclick = (event) => {
-        if (next.disabled || event?.detail > 1) return;
-        if (review) {
-          result = review;
-          return dialog.close();
+      closeX.onclick = () => dialog.close();
+      queueBtn.onclick = () => !queueBtn.disabled && submit("queue");
+      modifyBtn.onclick = () => !modifyBtn.disabled && submit("existing");
+      createBtn.onclick = () => !createBtn.disabled && submit("copy");
+      renderBody();
+      document.body.append(dialog);
+      return new Promise((resolve) => {
+        dialog.onclose = () => {
+          dialog.remove();
+          resolve(result);
+        };
+        dialog.showModal();
+      });
+    };
+  }
+
+  // src/ui/custom-filter-modal.js
+  function createCustomFilterModal(WayfinderCore3, WayfinderFilter3, WayfinderSort3) {
+    return function customFilterModal(snapshot, tracks, enrich, preset = "") {
+      const dialog = element("dialog", "", "wf-studio wf-cf-dialog");
+      dialog.setAttribute("aria-label", "Custom Filter");
+      let classified = WayfinderFilter3.classify(tracks, WayfinderCore3);
+      let closed = false;
+      let busy = false;
+      let statsLoading = false;
+      let result = null;
+      let activeTab = "filters";
+      let searchQuery = "";
+      const excluded = /* @__PURE__ */ new Set();
+      let kwEnabled = false;
+      let kwMode = "exclude";
+      let kwWholeWord = false;
+      let kwTitle = true;
+      let kwAlbum = true;
+      let kwArtistsOn = true;
+      let kwList = [];
+      let artistKwList = [];
+      const versions = { live: "any", remix: "any", acoustic: "any", instrumental: "any" };
+      let followed = "any";
+      let removeUnavailable = preset === "unavailable";
+      let excludeLanguage = false;
+      let likedMode = ["exclude", "only"].includes(preset) ? preset : "any";
+      let explicitMode = "any";
+      const relTypes = /* @__PURE__ */ new Set(["album", "ep", "single", "compilation"]);
+      let quickDedup = false;
+      let quickOneArtist = preset === "artist";
+      let langVal = "all";
+      const features = ["Danceability", "Valence", "Acousticness", "Instrumentalness", "Speechiness"];
+      const featureRanges = /* @__PURE__ */ new Map();
+      let rangesEnabled = true;
+      let keyOpen = false;
+      let harmonicKeys = false;
+      const camelotKeys = /* @__PURE__ */ new Set();
+      let sortMetric = "original";
+      let sortDir = "desc";
+      function dataBounds(getter, fallbackMin, fallbackMax) {
+        let lo = Infinity, hi = -Infinity;
+        for (const t of classified) {
+          const v = getter(t);
+          if (Number.isFinite(v)) {
+            if (v < lo) lo = v;
+            if (v > hi) hi = v;
+          }
         }
-        const state = update();
-        if (!state || next.disabled) return;
-        review = state;
-        controls.hidden = true;
-        const { existing, keep, remove, unknown } = state;
-        const uncertain = new Set(unknown.map((t) => t.uid));
-        const matches = keep.filter((t) => !uncertain.has(t.uid));
-        if (existing) showGroup("Remove", remove, true);
-        showGroup(existing ? "Keep" : "Copy", matches, !existing);
-        showGroup(existing ? "Keep unclassified" : "Skip unclassified", unknown.concat(other), false);
-        note.textContent = existing ? "This removes tracks for everyone. Wayfinder cannot undo removals. Remaining entries keep their dates and contributors." : "Create \u201C" + state.name + "\u201D with new dates and attribution. The original stays untouched.";
-        back.textContent = "Back";
-        next.textContent = existing ? "Remove " + remove.length : "Create copy";
-        next.style.background = existing ? "#ff948e" : "";
-        dialog.scrollTop = 0;
-        back.focus?.();
+        if (!Number.isFinite(lo) || !Number.isFinite(hi)) return { min: fallbackMin, max: fallbackMax, has: false };
+        if (lo === hi) return { min: lo, max: hi + 1, has: true };
+        return { min: lo, max: hi, has: true };
+      }
+      function dateBounds(getter) {
+        const vals = classified.map(getter).filter((s) => typeof s === "string" && s.length >= 4).map((s) => s.slice(0, 10)).sort();
+        if (!vals.length) return { min: "", max: "", has: false };
+        return { min: vals[0].length === 4 ? `${vals[0]}-01-01` : vals[0], max: vals[vals.length - 1].length === 4 ? `${vals[vals.length - 1]}-12-31` : vals[vals.length - 1], has: true };
+      }
+      let bounds = {};
+      let rangeState = {};
+      function recalcBounds(resetValues = false) {
+        const prev = bounds;
+        bounds = {
+          plays: dataBounds((t) => t.playcount, 0, 1e8),
+          pop: dataBounds((t) => t.popularity, 0, 100),
+          dur: dataBounds((t) => Number.isFinite(t.durationMs) ? Math.round(t.durationMs / 1e3) : null, 30, 600),
+          bpm: dataBounds((t) => Number.isFinite(t.bpm) ? Math.round(t.bpm) : null, 60, 200),
+          energy: dataBounds((t) => Number.isFinite(t.energy) ? Math.round(t.energy * 100) : null, 0, 100),
+          rel: dateBounds((t) => t.releaseDate || (t.year ? `${t.year}-01-01` : "")),
+          added: dateBounds((t) => t.addedAt || "")
+        };
+        const sync = (key, minK, maxK) => {
+          const untouched = resetValues || rangeState[minK] == null || !prev[key]?.has || rangeState[minK] === prev[key].min && rangeState[maxK] === prev[key].max;
+          if (untouched) {
+            rangeState[minK] = bounds[key].min;
+            rangeState[maxK] = bounds[key].max;
+          }
+        };
+        sync("plays", "playsMin", "playsMax");
+        sync("pop", "popMin", "popMax");
+        sync("dur", "durMin", "durMax");
+        sync("bpm", "bpmMin", "bpmMax");
+        sync("energy", "energyMin", "energyMax");
+        sync("rel", "relMin", "relMax");
+        sync("added", "addedMin", "addedMax");
+      }
+      recalcBounds(true);
+      const head = element("div", "", "wf-st-head");
+      const headLeft = element("div", "", "wf-st-head-left");
+      headLeft.append(element("h2", "Custom Filter"), element("span", snapshot.name, "wf-st-pl-pill"));
+      const headRight = element("div", "", "wf-st-controls");
+      const statsBtn = element("button", "Load Plays & Liked", "wf-st-chip-btn");
+      statsBtn.type = "button";
+      const closeX = element("button", "\u2715", "wf-st-close");
+      closeX.type = "button";
+      headRight.append(statsBtn, closeX);
+      head.append(headLeft, headRight);
+      const navBar = element("div", "", "wf-cf-nav");
+      const tabBtns = {};
+      for (const [id, lbl] of [["filters", "FILTERS"], ["tracks", "TRACKLIST"]]) {
+        const btn = element("button", lbl, "wf-cf-tab" + (id === activeTab ? " is-active" : ""));
+        btn.type = "button";
+        btn.onclick = () => {
+          activeTab = id;
+          for (const [k, b] of Object.entries(tabBtns)) b.className = "wf-cf-tab" + (k === activeTab ? " is-active" : "");
+          renderBody();
+        };
+        tabBtns[id] = btn;
+        navBar.append(btn);
+      }
+      const body = element("div", "", "wf-st-body");
+      const foot = element("div", "", "wf-cf-foot");
+      const sortWrap = element("div", "", "wf-cf-sort");
+      sortWrap.append(element("span", "Sort By:"));
+      const sortSelect = element("select", "", "wf-st-select");
+      const o0 = element("option", "Original Order");
+      o0.value = "original";
+      sortSelect.append(o0);
+      for (const m of WayfinderSort3.SORT_METRICS) {
+        const opt = element("option", m.label);
+        opt.value = m.id;
+        sortSelect.append(opt);
+      }
+      sortSelect.onchange = () => {
+        sortMetric = sortSelect.value;
+        if (activeTab === "tracks") renderBody();
       };
-      update();
+      const dirBtn = element("button", "\u2193", "wf-cf-dir-btn");
+      dirBtn.type = "button";
+      dirBtn.onclick = () => {
+        sortDir = sortDir === "desc" ? "asc" : "desc";
+        if (activeTab === "tracks") renderBody();
+        dirBtn.textContent = sortDir === "desc" ? "\u2193" : "\u2191";
+      };
+      sortWrap.append(sortSelect, dirBtn);
+      const summaryEl = element("div", "", "wf-cf-summary");
+      const actions = element("div", "", "wf-st-actions");
+      const queueBtn = element("button", "Add to Queue", "wf-st-btn is-ghost");
+      queueBtn.type = "button";
+      const modifyBtn = element("button", "Modify Current", "wf-st-btn is-sec");
+      modifyBtn.type = "button";
+      const createBtn = element("button", "Create New Playlist", "wf-st-btn is-primary");
+      createBtn.type = "button";
+      actions.append(queueBtn, modifyBtn, createBtn);
+      foot.append(sortWrap, summaryEl, actions);
+      dialog.append(head, navBar, body, foot);
+      function makeSwitch(checked, onChange, disabled = false) {
+        const sw = element("label", "", "wf-sw");
+        const cb = element("input");
+        cb.type = "checkbox";
+        cb.checked = checked;
+        cb.disabled = disabled;
+        const track = element("span", "", "wf-sw-track");
+        sw.append(cb, track);
+        cb.onchange = () => onChange(cb.checked);
+        return sw;
+      }
+      function makeSeg(options, value, onChange, disabled = false) {
+        const wrap = element("div", "", "wf-seg");
+        for (const [val, lbl] of options) {
+          const b = element("button", lbl, value === val ? "is-on" : "");
+          b.type = "button";
+          b.disabled = disabled;
+          b.onclick = () => onChange(val);
+          wrap.append(b);
+        }
+        return wrap;
+      }
+      function fmtTotalDur(list) {
+        const ms = list.reduce((s, t) => s + (Number.isFinite(t.durationMs) ? t.durationMs : 0), 0);
+        const mins = Math.round(ms / 6e4);
+        const h = Math.floor(mins / 60);
+        const m = mins % 60;
+        return h ? `${h}h ${m}m` : `${m}m`;
+      }
+      function fmtSec(sec) {
+        if (!Number.isFinite(sec)) return "\u2014";
+        const s = Math.max(0, Math.round(sec));
+        return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+      }
+      function buildRules() {
+        const rules = {};
+        if (kwEnabled && (kwList.length || artistKwList.length)) {
+          rules.keywordMode = kwMode;
+          rules.keywordWholeWord = kwWholeWord;
+          rules.keywordMatchTitle = kwTitle;
+          rules.keywordMatchAlbum = kwAlbum;
+          if (kwList.length) rules.keywords = kwList.slice();
+          if (kwArtistsOn && artistKwList.length) rules.artistKeywords = artistKwList.slice();
+        }
+        if (Object.values(versions).some((v) => v !== "any")) rules.versions = { ...versions };
+        if (followed !== "any") rules.followed = followed;
+        if (removeUnavailable) rules.removeUnavailable = true;
+        if (likedMode !== "any") rules.liked = likedMode;
+        if (explicitMode !== "any") rules.explicit = explicitMode;
+        if (relTypes.size < 4) rules.releaseTypes = [...relTypes];
+        if (quickDedup) rules.quickRemoveDuplicates = true;
+        if (quickOneArtist) rules.quickOnePerArtist = true;
+        if (langVal !== "all") rules[excludeLanguage ? "excludeLanguages" : "languages"] = [langVal];
+        if (rangesEnabled) {
+          if (bounds.plays.has && (rangeState.playsMin > bounds.plays.min || rangeState.playsMax < bounds.plays.max)) {
+            rules.minPlaycount = rangeState.playsMin;
+            rules.maxPlaycount = rangeState.playsMax;
+          }
+          if (bounds.pop.has && (rangeState.popMin > bounds.pop.min || rangeState.popMax < bounds.pop.max)) {
+            rules.minPopularity = rangeState.popMin;
+            rules.maxPopularity = rangeState.popMax;
+          }
+          if (bounds.dur.has && (rangeState.durMin > bounds.dur.min || rangeState.durMax < bounds.dur.max)) {
+            rules.minDurationSec = Math.max(1, rangeState.durMin);
+            rules.maxDurationSec = Math.max(1, rangeState.durMax);
+          }
+          if (bounds.bpm.has && (rangeState.bpmMin > bounds.bpm.min || rangeState.bpmMax < bounds.bpm.max)) {
+            rules.minBpm = Math.max(1, rangeState.bpmMin);
+            rules.maxBpm = Math.max(1, rangeState.bpmMax);
+          }
+          if (bounds.energy.has && (rangeState.energyMin > bounds.energy.min || rangeState.energyMax < bounds.energy.max)) {
+            rules.minEnergy = rangeState.energyMin / 100;
+            rules.maxEnergy = rangeState.energyMax / 100;
+          }
+          if (bounds.rel.has && (rangeState.relMin > bounds.rel.min || rangeState.relMax < bounds.rel.max)) {
+            if (rangeState.relMin) rules.minReleaseDate = rangeState.relMin;
+            if (rangeState.relMax) rules.maxReleaseDate = rangeState.relMax;
+          }
+          if (bounds.added.has && (rangeState.addedMin > bounds.added.min || rangeState.addedMax < bounds.added.max)) {
+            if (rangeState.addedMin) rules.minAddedAt = rangeState.addedMin;
+            if (rangeState.addedMax) rules.maxAddedAt = rangeState.addedMax;
+          }
+          for (const [key, [lo, hi]] of featureRanges) {
+            rules["min" + key] = lo / 100;
+            rules["max" + key] = hi / 100;
+          }
+          if (camelotKeys.size) {
+            rules.camelotKeys = [...camelotKeys];
+            rules.harmonicKeys = harmonicKeys;
+          }
+        }
+        if (excluded.size) rules.excludedUids = [...excluded];
+        return rules;
+      }
+      function activeFilterBadges(rules) {
+        const chips = [];
+        if (excluded.size) chips.push({ label: "Excluded tracks (" + excluded.size + ")", clear: () => {
+          excluded.clear();
+          renderBody();
+        } });
+        if (rules.keywords?.length) chips.push({ label: `${rules.keywordMode === "keep" ? "Keep" : "Exclude"}: ${rules.keywords.join(", ")}`, clear: () => {
+          kwList = [];
+          renderBody();
+        } });
+        if (rules.artistKeywords?.length) chips.push({ label: `Artists (${rules.keywordMode}): ${rules.artistKeywords.join(", ")}`, clear: () => {
+          artistKwList = [];
+          renderBody();
+        } });
+        for (const [k, v] of Object.entries(rules.versions || {})) if (v !== "any") chips.push({ label: `${k}: ${v}`, clear: () => {
+          versions[k] = "any";
+          renderBody();
+        } });
+        if (rules.followed) chips.push({ label: "Followed artists \xB7 " + followed, clear: () => {
+          followed = "any";
+          renderBody();
+        } });
+        if (rules.removeUnavailable) chips.push({ label: "Unavailable", clear: () => {
+          removeUnavailable = false;
+          renderBody();
+        } });
+        if (rules.excludeLanguages) chips.push({ label: "Exclude language \xB7 " + langVal, clear: () => {
+          langVal = "all";
+          renderBody();
+        } });
+        if (rules.liked) chips.push({ label: `Liked: ${rules.liked}`, clear: () => {
+          likedMode = "any";
+          renderBody();
+        } });
+        if (rules.explicit) chips.push({ label: `Explicit: ${rules.explicit}`, clear: () => {
+          explicitMode = "any";
+          renderBody();
+        } });
+        if (rules.releaseTypes) chips.push({ label: `Types: ${rules.releaseTypes.join(", ")}`, clear: () => {
+          for (const t of ["album", "ep", "single", "compilation"]) relTypes.add(t);
+          renderBody();
+        } });
+        if (rules.quickRemoveDuplicates) chips.push({ label: "Remove Duplicates", clear: () => {
+          quickDedup = false;
+          renderBody();
+        } });
+        if (rules.quickOnePerArtist) chips.push({ label: "One Track per Artist", clear: () => {
+          quickOneArtist = false;
+          renderBody();
+        } });
+        if (rules.languages?.length) chips.push({ label: `Language: ${WayfinderFilter3.LANGUAGE_LABELS[rules.languages[0]] || rules.languages[0]}`, clear: () => {
+          langVal = "all";
+          renderBody();
+        } });
+        if (rules.minPlaycount != null || rules.maxPlaycount != null) chips.push({ label: `Plays: ${WayfinderSort3.formatCompact(rules.minPlaycount)} \u2013 ${WayfinderSort3.formatCompact(rules.maxPlaycount)}`, clear: () => {
+          rangeState.playsMin = bounds.plays.min;
+          rangeState.playsMax = bounds.plays.max;
+          renderBody();
+        } });
+        if (rules.minPopularity != null || rules.maxPopularity != null) chips.push({ label: `Popularity: ${rules.minPopularity} \u2013 ${rules.maxPopularity}`, clear: () => {
+          rangeState.popMin = bounds.pop.min;
+          rangeState.popMax = bounds.pop.max;
+          renderBody();
+        } });
+        if (rules.minDurationSec != null || rules.maxDurationSec != null) chips.push({ label: `Duration: ${fmtSec(rules.minDurationSec)} \u2013 ${fmtSec(rules.maxDurationSec)}`, clear: () => {
+          rangeState.durMin = bounds.dur.min;
+          rangeState.durMax = bounds.dur.max;
+          renderBody();
+        } });
+        if (rules.minReleaseDate || rules.maxReleaseDate) chips.push({ label: `Release: ${rules.minReleaseDate} \u2013 ${rules.maxReleaseDate}`, clear: () => {
+          rangeState.relMin = bounds.rel.min;
+          rangeState.relMax = bounds.rel.max;
+          renderBody();
+        } });
+        if (rules.minAddedAt || rules.maxAddedAt) chips.push({ label: `Added: ${rules.minAddedAt} \u2013 ${rules.maxAddedAt}`, clear: () => {
+          rangeState.addedMin = bounds.added.min;
+          rangeState.addedMax = bounds.added.max;
+          renderBody();
+        } });
+        if (rules.minBpm != null || rules.maxBpm != null) chips.push({ label: `BPM: ${rules.minBpm} \u2013 ${rules.maxBpm}`, clear: () => {
+          rangeState.bpmMin = bounds.bpm.min;
+          rangeState.bpmMax = bounds.bpm.max;
+          renderBody();
+        } });
+        if (rules.minEnergy != null || rules.maxEnergy != null) chips.push({ label: `Energy: ${Math.round(rules.minEnergy * 100)}% \u2013 ${Math.round(rules.maxEnergy * 100)}%`, clear: () => {
+          rangeState.energyMin = bounds.energy.min;
+          rangeState.energyMax = bounds.energy.max;
+          renderBody();
+        } });
+        if (rules.camelotKeys?.length) chips.push({ label: `Key: ${rules.camelotKeys.join(", ")}${rules.harmonicKeys ? " (Harmonic)" : ""}`, clear: () => {
+          camelotKeys.clear();
+          renderBody();
+        } });
+        if (rangesEnabled) for (const [key, [lo, hi]] of featureRanges) {
+          chips.push({ label: key + " " + lo + "\u2013" + hi + "%", clear: () => {
+            featureRanges.delete(key);
+            renderBody();
+          } });
+        }
+        return chips;
+      }
+      let latestState = null;
+      function updateSummary() {
+        const rules = buildRules();
+        const chips = activeFilterBadges(rules);
+        const { keep, remove, unknown } = WayfinderFilter3.evaluate(classified, rules);
+        const unknownSet = new Set(unknown.map((t) => t.uid));
+        const matches = keep.filter((t) => !unknownSet.has(t.uid));
+        latestState = { rules, chips, keep, remove, unknown, matches };
+        summaryEl.replaceChildren();
+        summaryEl.append(
+          element("b", String(matches.length), "is-green"),
+          document.createTextNode(` / ${tracks.length} tracks`),
+          element("span", "|", "wf-cf-sep"),
+          element("b", fmtTotalDur(matches), "is-green"),
+          document.createTextNode(` / ${fmtTotalDur(tracks)}`)
+        );
+        const hasAny = chips.length > 0;
+        queueBtn.disabled = busy || !matches.length;
+        modifyBtn.disabled = busy || !hasAny || !matches.length || !remove.length || !snapshot.canEdit;
+        createBtn.disabled = busy || !matches.length;
+        return latestState;
+      }
+      function parseCompact(raw) {
+        const s = String(raw || "").trim().replace(/,/g, "").replace(/\s+/g, "").toUpperCase();
+        const m = /^(\d+(?:\.\d+)?)([KMB])?$/.exec(s);
+        if (!m) return null;
+        const n = Number(m[1]);
+        if (!Number.isFinite(n)) return null;
+        const mult = m[2] === "B" ? 1e9 : m[2] === "M" ? 1e6 : m[2] === "K" ? 1e3 : 1;
+        return Math.round(n * mult);
+      }
+      function parseDuration(raw) {
+        const s = String(raw || "").trim().toLowerCase().replace(/s$/, "");
+        if (!s) return null;
+        if (s.includes(":")) {
+          const parts = s.split(":").map((p) => Number(p));
+          if (parts.some((p) => !Number.isFinite(p) || p < 0)) return null;
+          if (parts.length === 2) return Math.round(parts[0] * 60 + parts[1]);
+          if (parts.length === 3) return Math.round(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+          return null;
+        }
+        const n = Number(s);
+        return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+      }
+      function parsePercent(raw) {
+        const s = String(raw || "").trim().replace(/%$/, "").trim();
+        if (!s) return null;
+        const n = Number(s);
+        return Number.isFinite(n) ? Math.round(n) : null;
+      }
+      function parseNumber(raw) {
+        const s = String(raw || "").trim().replace(/,/g, "");
+        if (!s) return null;
+        const n = Number(s);
+        return Number.isFinite(n) ? Math.round(n) : null;
+      }
+      function makeDualSlider(labelText, minVal, maxVal, curMin, curMax, fmt, onInput, disabled = false, useLog = false, parseFn = parseNumber) {
+        const logMode = useLog && maxVal > Math.max(1, minVal) * 20;
+        const logLo = logMode ? Math.log1p(Math.max(0, minVal)) : 0;
+        const logHi = logMode ? Math.log1p(Math.max(0, maxVal)) : 1;
+        const toSlider = (v) => logMode ? Math.round((Math.log1p(Math.max(0, v)) - logLo) / Math.max(1e-6, logHi - logLo) * 1e3) : v;
+        const fromSlider = (s) => {
+          if (!logMode) return s;
+          if (s <= 0) return minVal;
+          if (s >= 1e3) return maxVal;
+          return Math.max(minVal, Math.min(maxVal, Math.round(Math.expm1(logLo + s / 1e3 * (logHi - logLo)))));
+        };
+        let valLo = curMin;
+        let valHi = curMax;
+        const wrap = element("div", "", "wf-cf-slider-block" + (disabled ? " is-dim" : ""));
+        const top = element("div", "", "wf-cf-slider-top");
+        top.append(element("span", labelText, "wf-cf-slider-lbl"));
+        const boxes = element("div", "", "wf-cf-slider-boxes");
+        const minBox = element("input", "", "wf-cf-valbox");
+        const maxBox = element("input", "", "wf-cf-valbox");
+        minBox.type = maxBox.type = "text";
+        minBox.inputMode = maxBox.inputMode = "decimal";
+        minBox.disabled = maxBox.disabled = disabled;
+        minBox.setAttribute("aria-label", `${labelText} min`);
+        maxBox.setAttribute("aria-label", `${labelText} max`);
+        boxes.append(minBox, element("span", "\u2013", "wf-cf-dash"), maxBox);
+        top.append(boxes);
+        const trackWrap = element("div", "", "wf-dual-wrap");
+        const rail = element("div", "", "wf-dual-rail");
+        const fill = element("div", "", "wf-dual-fill");
+        const r1 = element("input", "", "wf-dual-in");
+        const r2 = element("input", "", "wf-dual-in");
+        r1.type = r2.type = "range";
+        const sMin = logMode ? 0 : minVal;
+        const sMax = logMode ? 1e3 : maxVal;
+        r1.min = r2.min = String(sMin);
+        r1.max = r2.max = String(sMax);
+        r1.value = String(toSlider(curMin));
+        r2.value = String(toSlider(curMax));
+        r1.disabled = r2.disabled = disabled;
+        const paintFill = (lo, hi) => {
+          const span = Math.max(1, sMax - sMin);
+          const sLo = Math.min(Number(r1.value), Number(r2.value));
+          const sHi = Math.max(Number(r1.value), Number(r2.value));
+          fill.style.left = `${(sLo - sMin) / span * 100}%`;
+          fill.style.width = `${(sHi - sLo) / span * 100}%`;
+          minBox.value = fmt(lo);
+          maxBox.value = fmt(hi);
+        };
+        paintFill(valLo, valHi);
+        const handleSlider = () => {
+          const sLo = Math.min(Number(r1.value), Number(r2.value));
+          const sHi = Math.max(Number(r1.value), Number(r2.value));
+          valLo = fromSlider(sLo);
+          valHi = fromSlider(sHi);
+          paintFill(valLo, valHi);
+          onInput(valLo, valHi);
+        };
+        r1.oninput = r2.oninput = handleSlider;
+        const clamp = (v) => Math.max(minVal, Math.min(maxVal, v));
+        const commitBox = (which) => {
+          const parsed = parseFn(which === "min" ? minBox.value : maxBox.value);
+          if (parsed == null) {
+            minBox.value = fmt(valLo);
+            maxBox.value = fmt(valHi);
+            return;
+          }
+          let nextLo = which === "min" ? clamp(parsed) : valLo;
+          let nextHi = which === "max" ? clamp(parsed) : valHi;
+          if (nextLo > nextHi) [nextLo, nextHi] = [nextHi, nextLo];
+          valLo = nextLo;
+          valHi = nextHi;
+          r1.value = String(toSlider(valLo));
+          r2.value = String(toSlider(valHi));
+          paintFill(valLo, valHi);
+          onInput(valLo, valHi);
+        };
+        for (const [box, which] of [[minBox, "min"], [maxBox, "max"]]) {
+          box.onfocus = () => box.select();
+          box.onkeydown = (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              box.blur();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              box.value = fmt(which === "min" ? valLo : valHi);
+              box.blur();
+            }
+          };
+          box.onblur = () => commitBox(which);
+        }
+        trackWrap.append(rail, fill, r1, r2);
+        wrap.append(top, trackWrap);
+        return wrap;
+      }
+      let activeBar = null;
+      function refreshActiveBar() {
+        if (!activeBar || !latestState) return;
+        activeBar.replaceChildren();
+        activeBar.append(element("div", "Active Filters", "wf-cf-active-title"));
+        if (!latestState.chips.length) {
+          activeBar.append(element("div", "No active filters.", "wf-cf-active-empty"));
+        } else {
+          const row = element("div", "", "wf-st-pills");
+          for (const c of latestState.chips) {
+            const b = element("button", `${c.label} \xD7`, "wf-st-chip-btn is-on");
+            b.type = "button";
+            b.onclick = c.clear;
+            row.append(b);
+          }
+          activeBar.append(row);
+        }
+      }
+      function renderBody() {
+        const state = updateSummary();
+        body.replaceChildren();
+        if (activeTab === "tracks") {
+          const sRow = element("div", "", "wf-vf-bar");
+          const sIn = element("input", "", "wf-st-search");
+          sIn.type = "search";
+          sIn.placeholder = "Search matching tracks\u2026";
+          sIn.value = searchQuery;
+          sIn.oninput = () => {
+            searchQuery = sIn.value;
+            const cursor = sIn.selectionStart;
+            renderBody();
+            const next = body.querySelector("input[type=search]");
+            next.focus();
+            next.setSelectionRange(cursor, cursor);
+          };
+          sRow.append(sIn);
+          const tbl = element("div", "", "wf-st-pane-table");
+          const thead = element("div", "", "wf-st-thead cols-track");
+          thead.append(element("span", "#"), element("span", "Track"), element("span", "Plays \xB7 BPM"), element("span", "Year"), element("span", "Duration"));
+          const scroll = element("div", "", "wf-st-pane-scroll");
+          const q = searchQuery.trim().toLowerCase();
+          let shown = 0;
+          const preview = sortMetric === "original" ? state.matches : WayfinderSort3.sortOrder(state.matches, { metric: sortMetric, direction: sortDir }).order.map((i) => state.matches[i]);
+          for (let i = 0; i < preview.length; i++) {
+            const t = preview[i];
+            if (q && ![t.title, ...t.artists || [], t.albumName].filter(Boolean).join(" ").toLowerCase().includes(q)) continue;
+            shown++;
+            const row = element("div", "", "wf-st-row cols-track");
+            const idxEl = element("span", String(i + 1), "wf-st-num");
+            idxEl.style.textAlign = "left";
+            const trackCell = element("div", "", "wf-st-track");
+            const art = trackArt(t, snapshot.playTrack);
+            const meta = element("div", "", "wf-st-meta");
+            meta.append(element("span", t.title || t.uri, "wf-st-title"), element("span", [t.artists?.join(", "), t.albumName].filter(Boolean).join(" \xB7 "), "wf-st-sub"));
+            const skip = element("button", "\xD7", "wf-st-chip-btn");
+            skip.setAttribute("aria-label", "Exclude " + t.title);
+            skip.onclick = () => {
+              excluded.add(t.uid);
+              renderBody();
+            };
+            trackCell.append(art, meta, skip);
+            const stat = element("span", t.playcount != null ? WayfinderSort3.formatCompact(t.playcount) : t.bpm ? `${Math.round(t.bpm)} BPM` : "\u2014", "wf-st-num is-green");
+            const yr = element("span", t.year ? String(t.year) : "\u2014", "wf-st-num");
+            const dur = element("span", WayfinderSort3.formatDuration(t.durationMs), "wf-st-num");
+            row.append(idxEl, trackCell, stat, yr, dur);
+            scroll.append(row);
+          }
+          if (!shown) scroll.append(element("div", "No tracks match the current filters.", "wf-st-empty"));
+          tbl.append(thead, scroll);
+          body.append(sRow, tbl);
+          return;
+        }
+        const grid = element("div", "", "wf-cf-grid");
+        const col1 = element("div", "", "wf-cf-col");
+        const kwHead = element("div", "", "wf-cf-card-head");
+        kwHead.append(element("strong", "Keyword Filters"), makeSwitch(kwEnabled, (v) => {
+          kwEnabled = v;
+          renderBody();
+        }));
+        const kwBody = element("div", "", "wf-cf-section" + (kwEnabled ? "" : " is-dim"));
+        const modeRow = element("div", "", "wf-cf-line");
+        modeRow.append(element("span", "Mode:"));
+        const radios = element("div", "", "wf-cf-radios");
+        for (const [val, lbl] of [["exclude", "Exclude"], ["keep", "Keep"]]) {
+          const l = element("label");
+          const r = element("input");
+          r.type = "radio";
+          r.name = "wf-kw-mode";
+          r.checked = kwMode === val;
+          r.disabled = !kwEnabled;
+          r.onchange = () => {
+            kwMode = val;
+            renderBody();
+          };
+          l.append(r, document.createTextNode(lbl));
+          radios.append(l);
+        }
+        modeRow.append(radios);
+        const wwRow = element("div", "", "wf-cf-line");
+        wwRow.append(element("span", "Match Whole Word:"), makeSwitch(kwWholeWord, (v) => {
+          kwWholeWord = v;
+          renderBody();
+        }, !kwEnabled));
+        const taRow = element("div", "", "wf-cf-line");
+        taRow.append(element("span", "Titles/Albums"));
+        const taTogs = element("div", "", "wf-cf-inline-togs");
+        taTogs.append(element("small", "Title"), makeSwitch(kwTitle, (v) => {
+          kwTitle = v;
+          renderBody();
+        }, !kwEnabled), element("small", "Album"), makeSwitch(kwAlbum, (v) => {
+          kwAlbum = v;
+          renderBody();
+        }, !kwEnabled));
+        taRow.append(taTogs);
+        const kwIn = element("input", "", "wf-st-input");
+        kwIn.type = "text";
+        kwIn.placeholder = "Add title/album keywords (Enter)\u2026";
+        kwIn.disabled = !kwEnabled;
+        kwIn.onkeydown = (e) => {
+          if (e.key === "Enter" || e.key === ",") {
+            e.preventDefault();
+            const v = kwIn.value.replace(/,/g, "").trim();
+            if (v && !kwList.includes(v)) {
+              kwList.push(v);
+              kwIn.value = "";
+              renderBody();
+            }
+          }
+        };
+        const kwChips = element("div", "", "wf-st-pills");
+        for (const kw of kwList) {
+          const c = element("button", `${kw} \xD7`, "wf-st-chip-btn is-on");
+          c.type = "button";
+          c.onclick = () => {
+            kwList = kwList.filter((x) => x !== kw);
+            renderBody();
+          };
+          kwChips.append(c);
+        }
+        const artRow = element("div", "", "wf-cf-line");
+        artRow.append(element("span", "Artists"), makeSwitch(kwArtistsOn, (v) => {
+          kwArtistsOn = v;
+          renderBody();
+        }, !kwEnabled));
+        const artIn = element("input", "", "wf-st-input");
+        artIn.type = "text";
+        artIn.placeholder = "Add artist name (Enter)\u2026";
+        artIn.disabled = !kwEnabled || !kwArtistsOn;
+        artIn.onkeydown = (e) => {
+          if (e.key === "Enter" || e.key === ",") {
+            e.preventDefault();
+            const v = artIn.value.replace(/,/g, "").trim();
+            if (v && !artistKwList.includes(v)) {
+              artistKwList.push(v);
+              artIn.value = "";
+              renderBody();
+            }
+          }
+        };
+        const artChips = element("div", "", "wf-st-pills");
+        for (const a of artistKwList) {
+          const c = element("button", `${a} \xD7`, "wf-st-chip-btn is-on");
+          c.type = "button";
+          c.onclick = () => {
+            artistKwList = artistKwList.filter((x) => x !== a);
+            renderBody();
+          };
+          artChips.append(c);
+        }
+        const presets = element("select", "", "wf-st-select");
+        presets.append(element("option", "Load keyword group\u2026"));
+        const saved = WayfinderFilter3.loadPresets();
+        for (const preset2 of saved) presets.append(element("option", preset2.name));
+        presets.onchange = () => {
+          const preset2 = saved[presets.selectedIndex - 1]?.rules;
+          if (!preset2) return;
+          kwEnabled = true;
+          kwList = preset2.keywords || [];
+          artistKwList = preset2.artistKeywords || [];
+          kwMode = preset2.keywordMode || "exclude";
+          kwWholeWord = Boolean(preset2.keywordWholeWord);
+          kwTitle = preset2.keywordMatchTitle !== false;
+          kwAlbum = preset2.keywordMatchAlbum !== false;
+          kwArtistsOn = true;
+          renderBody();
+        };
+        const saveGroup = element("button", "Save group", "wf-st-chip-btn");
+        const groupName = element("input", "", "wf-st-input");
+        groupName.placeholder = "Group name";
+        saveGroup.disabled = !kwEnabled || !(kwList.length || artistKwList.length);
+        saveGroup.onclick = () => {
+          if (!groupName.value.trim()) return;
+          const rules = buildRules();
+          WayfinderFilter3.savePreset(groupName.value, Object.fromEntries(Object.entries(rules).filter(([k]) => k.startsWith("keyword") || k === "artistKeywords")));
+          renderBody();
+        };
+        const groupRow = element("div", "", "wf-cf-line");
+        groupRow.append(groupName, saveGroup);
+        kwBody.append(presets, modeRow, wwRow, taRow, kwIn, kwChips, artRow, artIn, artChips, groupRow);
+        const verHead = element("div", "", "wf-cf-card-head wf-cf-mt");
+        const verReset = element("button", "\u21BA", "wf-cf-reset");
+        verReset.type = "button";
+        verReset.onclick = () => {
+          versions.live = versions.remix = versions.acoustic = versions.instrumental = "any";
+          renderBody();
+        };
+        verHead.append(element("strong", "Track Versions"), verReset);
+        const verList = element("div", "", "wf-cf-section");
+        for (const [k, lbl] of [["live", "Live"], ["remix", "Remix"], ["acoustic", "Acoustic"], ["instrumental", "Instrumental"]]) {
+          const r = element("div", "", "wf-cf-line");
+          r.append(element("span", lbl), makeSeg([["any", "ANY"], ["exclude", "EXCLUDE"], ["only", "ONLY"]], versions[k], (v) => {
+            versions[k] = v;
+            renderBody();
+          }));
+          verList.append(r);
+        }
+        col1.append(kwHead, kwBody, verHead, verList);
+        const col2 = element("div", "", "wf-cf-col");
+        const stHead = element("div", "", "wf-cf-card-head");
+        const stReset = element("button", "\u21BA", "wf-cf-reset");
+        stReset.type = "button";
+        stReset.onclick = () => {
+          followed = likedMode = explicitMode = "any";
+          renderBody();
+        };
+        stHead.append(element("strong", "Track Status"), stReset);
+        const hasLikedData = classified.some((t) => typeof t.isLiked === "boolean");
+        const stBody = element("div", "", "wf-cf-section");
+        stBody.append(
+          element("span", "General", "wf-cf-sublbl"),
+          makeSeg([["any", "ANY"], ["exclude", "EXCLUDE LIKED"], ["only", "ONLY LIKED"]], likedMode, (v) => {
+            likedMode = v;
+            renderBody();
+          }, !hasLikedData),
+          makeSeg([["any", "ANY"], ["exclude", "EXCLUDE EXPLICIT"], ["only", "ONLY EXPLICIT"]], explicitMode, (v) => {
+            explicitMode = v;
+            renderBody();
+          })
+        );
+        stBody.append(
+          element("span", "Followed Artists", "wf-cf-sublbl"),
+          makeSeg(
+            [["any", "ALL"], ["main", "MAIN"], ["include", "ANY"], ["exclude", "NOT FOLLOWED"]],
+            followed,
+            (v) => {
+              followed = v;
+              renderBody();
+            },
+            !classified.some((t) => t.followed?.some((f) => typeof f === "boolean"))
+          )
+        );
+        const rtHead = element("div", "", "wf-cf-card-head wf-cf-mt");
+        rtHead.append(element("strong", "Release Types"));
+        const rtRow = element("div", "", "wf-st-pills");
+        for (const [id, lbl] of [["album", "Albums"], ["ep", "EPs"], ["single", "Singles"], ["compilation", "Compilations"]]) {
+          const b = element("button", lbl, "wf-cf-pill" + (relTypes.has(id) ? " is-on" : ""));
+          b.type = "button";
+          b.onclick = () => {
+            if (relTypes.has(id) && relTypes.size > 1) relTypes.delete(id);
+            else relTypes.add(id);
+            renderBody();
+          };
+          rtRow.append(b);
+        }
+        const qHead = element("div", "", "wf-cf-card-head wf-cf-mt");
+        qHead.append(element("strong", "Quick Filters"));
+        const qBody = element("div", "", "wf-cf-section");
+        const q1 = element("div", "", "wf-cf-line");
+        q1.append(element("span", "Remove Duplicates"), makeSwitch(quickDedup, (v) => {
+          quickDedup = v;
+          renderBody();
+        }));
+        const q2 = element("div", "", "wf-cf-line");
+        q2.append(element("span", "One Track per Artist"), makeSwitch(quickOneArtist, (v) => {
+          quickOneArtist = v;
+          renderBody();
+        }));
+        const q3 = element("div", "", "wf-cf-line");
+        q3.append(element("span", "Remove Unavailable"), makeSwitch(removeUnavailable, (v) => {
+          removeUnavailable = v;
+          renderBody();
+        }));
+        qBody.append(q1, q2, q3, makeSeg([["keep", "INCLUDE LANGUAGE"], ["exclude", "EXCLUDE LANGUAGE"]], excludeLanguage ? "exclude" : "keep", (v) => {
+          excludeLanguage = v === "exclude";
+          renderBody();
+        }));
+        if (snapshot.exclusionTracks) {
+          const playlist = element("input", "", "wf-st-input");
+          playlist.placeholder = "Spotify playlist URL or URI";
+          const excludeList = element("button", "Exclude via Playlist", "wf-st-chip-btn");
+          excludeList.disabled = busy;
+          excludeList.onclick = async () => {
+            if (busy) return;
+            busy = excludeList.disabled = true;
+            updateSummary();
+            try {
+              const uris = await snapshot.exclusionTracks(playlist.value);
+              if (closed) return;
+              for (const t of tracks) if (uris.has(t.uri)) excluded.add(t.uid);
+              renderBody();
+            } catch (error) {
+              excludeList.textContent = error.message;
+            } finally {
+              busy = excludeList.disabled = false;
+              if (!closed) {
+                updateSummary();
+                const current = body.querySelector(".wf-exclude-list");
+                if (current) current.disabled = false;
+              }
+            }
+          };
+          excludeList.classList.add("wf-exclude-list");
+          qBody.append(playlist, excludeList);
+        }
+        const langRow = element("div", "", "wf-cf-line wf-cf-mt-auto");
+        const langCounts = /* @__PURE__ */ new Map();
+        for (const t of classified) if (t.language) langCounts.set(t.language, (langCounts.get(t.language) || 0) + 1);
+        const langSel = element("select", "", "wf-st-select");
+        const lAll = element("option", `All (${langCounts.size})`);
+        lAll.value = "all";
+        langSel.append(lAll);
+        for (const [code, cnt] of [...langCounts.entries()].sort((a, b) => b[1] - a[1])) {
+          const opt = element("option", `${WayfinderFilter3.LANGUAGE_LABELS[code] || code} (${cnt})`);
+          opt.value = code;
+          langSel.append(opt);
+        }
+        langSel.value = langVal;
+        langSel.onchange = () => {
+          langVal = langSel.value;
+          renderBody();
+        };
+        const langReset = element("button", "\u21BA", "wf-cf-reset");
+        langReset.type = "button";
+        langReset.onclick = () => {
+          langVal = "all";
+          renderBody();
+        };
+        const langCtrl = element("div", "", "wf-st-controls");
+        langCtrl.append(langSel, langReset);
+        langRow.append(element("strong", "Language"), langCtrl);
+        col2.append(stHead, stBody, rtHead, rtRow, qHead, qBody, langRow);
+        const col3 = element("div", "", "wf-cf-col");
+        const rngHead = element("div", "", "wf-cf-card-head");
+        const rngRight = element("div", "", "wf-st-controls");
+        const rngReset = element("button", "\u21BA", "wf-cf-reset");
+        rngReset.type = "button";
+        rngReset.onclick = () => {
+          featureRanges.clear();
+          recalcBounds(true);
+          camelotKeys.clear();
+          renderBody();
+        };
+        rngRight.append(rngReset, makeSwitch(rangesEnabled, (v) => {
+          rangesEnabled = v;
+          renderBody();
+        }));
+        rngHead.append(element("strong", "Range Filters"), rngRight);
+        const rngBody = element("div", "", "wf-cf-section" + (rangesEnabled ? "" : " is-dim"));
+        rngBody.append(element("span", "GENERAL", "wf-cf-sublbl"));
+        rngBody.append(
+          makeDualSlider("Plays", bounds.plays.min, bounds.plays.max, rangeState.playsMin, rangeState.playsMax, (v) => WayfinderSort3.formatCompact(v), (lo, hi) => {
+            rangeState.playsMin = lo;
+            rangeState.playsMax = hi;
+            updateSummary();
+            refreshActiveBar();
+          }, !rangesEnabled || !bounds.plays.has, true, parseCompact),
+          makeDualSlider("Popularity", bounds.pop.min, bounds.pop.max, rangeState.popMin, rangeState.popMax, (v) => String(Math.round(v)), (lo, hi) => {
+            rangeState.popMin = lo;
+            rangeState.popMax = hi;
+            updateSummary();
+            refreshActiveBar();
+          }, !rangesEnabled || !bounds.pop.has, false, parseNumber),
+          makeDualSlider("Duration", bounds.dur.min, bounds.dur.max, rangeState.durMin, rangeState.durMax, fmtSec, (lo, hi) => {
+            rangeState.durMin = lo;
+            rangeState.durMax = hi;
+            updateSummary();
+            refreshActiveBar();
+          }, !rangesEnabled || !bounds.dur.has, false, parseDuration)
+        );
+        const relRow = element("div", "", "wf-cf-date-row");
+        relRow.append(element("span", "Release Date", "wf-cf-slider-lbl"));
+        const relInputs = element("div", "", "wf-cf-slider-boxes");
+        const rMin = element("input", "", "wf-cf-date");
+        const rMax = element("input", "", "wf-cf-date");
+        rMin.type = rMax.type = "date";
+        rMin.value = rangeState.relMin;
+        rMax.value = rangeState.relMax;
+        rMin.disabled = rMax.disabled = !rangesEnabled || !bounds.rel.has;
+        rMin.onchange = () => {
+          rangeState.relMin = rMin.value;
+          updateSummary();
+          refreshActiveBar();
+        };
+        rMax.onchange = () => {
+          rangeState.relMax = rMax.value;
+          updateSummary();
+          refreshActiveBar();
+        };
+        relInputs.append(rMin, element("span", "\u2013", "wf-cf-dash"), rMax);
+        relRow.append(relInputs);
+        const addRow = element("div", "", "wf-cf-date-row");
+        addRow.append(element("span", "Date Added", "wf-cf-slider-lbl"));
+        const addInputs = element("div", "", "wf-cf-slider-boxes");
+        const aMin = element("input", "", "wf-cf-date");
+        const aMax = element("input", "", "wf-cf-date");
+        aMin.type = aMax.type = "date";
+        aMin.value = rangeState.addedMin;
+        aMax.value = rangeState.addedMax;
+        aMin.disabled = aMax.disabled = !rangesEnabled || !bounds.added.has;
+        aMin.onchange = () => {
+          rangeState.addedMin = aMin.value;
+          updateSummary();
+          refreshActiveBar();
+        };
+        aMax.onchange = () => {
+          rangeState.addedMax = aMax.value;
+          updateSummary();
+          refreshActiveBar();
+        };
+        addInputs.append(aMin, element("span", "\u2013", "wf-cf-dash"), aMax);
+        addRow.append(addInputs);
+        rngBody.append(relRow, addRow);
+        rngBody.append(element("span", "AUDIO", "wf-cf-sublbl wf-cf-mt-sm"));
+        rngBody.append(
+          makeDualSlider("BPM", bounds.bpm.min, bounds.bpm.max, rangeState.bpmMin, rangeState.bpmMax, (v) => String(Math.round(v)), (lo, hi) => {
+            rangeState.bpmMin = lo;
+            rangeState.bpmMax = hi;
+            updateSummary();
+            refreshActiveBar();
+          }, !rangesEnabled || !bounds.bpm.has, false, parseNumber),
+          makeDualSlider("Energy %", bounds.energy.min, bounds.energy.max, rangeState.energyMin, rangeState.energyMax, (v) => `${Math.round(v)}%`, (lo, hi) => {
+            rangeState.energyMin = lo;
+            rangeState.energyMax = hi;
+            updateSummary();
+            refreshActiveBar();
+          }, !rangesEnabled || !bounds.energy.has, false, parsePercent)
+        );
+        for (const feature of features) {
+          const [min, max] = featureRanges.get(feature) || [0, 100];
+          const available = classified.some((t) => Number.isFinite(t[feature.toLowerCase()]));
+          rngBody.append(makeDualSlider(feature + " %", 0, 100, min, max, (n) => n + "%", (lo, hi) => {
+            if (lo === 0 && hi === 100) featureRanges.delete(feature);
+            else featureRanges.set(feature, [lo, hi]);
+            updateSummary();
+            refreshActiveBar();
+          }, !rangesEnabled || !available, false, parsePercent));
+        }
+        const keyHead = element("div", "", "wf-cf-card-head wf-cf-mt-sm");
+        const keyToggle = element("button", `${keyOpen ? "\u25BE" : "\u25B8"} Key (Camelot)`, "wf-cf-collapse");
+        keyToggle.type = "button";
+        keyToggle.onclick = () => {
+          keyOpen = !keyOpen;
+          renderBody();
+        };
+        const keyRight = element("div", "", "wf-st-controls");
+        const harmBtn = element("button", "Harmonic", "wf-st-chip-btn" + (harmonicKeys ? " is-on" : ""));
+        harmBtn.type = "button";
+        harmBtn.onclick = () => {
+          harmonicKeys = !harmonicKeys;
+          renderBody();
+        };
+        const keyReset = element("button", "\u21BA", "wf-cf-reset");
+        keyReset.type = "button";
+        keyReset.onclick = () => {
+          camelotKeys.clear();
+          renderBody();
+        };
+        keyRight.append(harmBtn, keyReset);
+        keyHead.append(keyToggle, keyRight);
+        rngBody.append(keyHead);
+        if (keyOpen) {
+          const keyGrid = element("div", "", "wf-cf-keygrid");
+          for (let n = 1; n <= 12; n++) {
+            for (const l of ["A", "B"]) {
+              const code = `${n}${l}`;
+              const b = element("button", code, "wf-cf-keypill" + (camelotKeys.has(code) ? " is-on" : ""));
+              b.type = "button";
+              b.onclick = () => {
+                if (camelotKeys.has(code)) camelotKeys.delete(code);
+                else camelotKeys.add(code);
+                renderBody();
+              };
+              keyGrid.append(b);
+            }
+          }
+          rngBody.append(keyGrid);
+        }
+        col3.append(rngHead, rngBody);
+        grid.append(col1, col2, col3);
+        activeBar = element("div", "", "wf-cf-active");
+        refreshActiveBar();
+        body.append(grid, activeBar);
+      }
+      async function loadStats() {
+        if (!enrich || statsLoading) return;
+        statsLoading = statsBtn.disabled = true;
+        statsBtn.textContent = "Loading stats\u2026";
+        let lastPaint = 0;
+        const isTyping = () => {
+          const ae = document.activeElement;
+          return Boolean(ae && dialog.contains(ae) && (ae.tagName === "INPUT" || ae.tagName === "SELECT") && ae.getAttribute("type") !== "range");
+        };
+        const applyLive = (force = false) => {
+          if (closed) return;
+          classified = WayfinderFilter3.classify(tracks, WayfinderCore3);
+          recalcBounds(false);
+          const now = Date.now();
+          if (!force && (now - lastPaint < 250 || isTyping())) {
+            updateSummary();
+            refreshActiveBar();
+            return;
+          }
+          lastPaint = now;
+          if (!isTyping()) renderBody();
+          else {
+            updateSummary();
+            refreshActiveBar();
+          }
+        };
+        try {
+          await enrich(tracks, {
+            needPlaycount: true,
+            needPopularity: true,
+            needReleaseDate: true,
+            needLiked: true,
+            needFollowed: true,
+            needAudio: !bounds.bpm.has || !bounds.energy.has
+          }, (n, total) => {
+            if (!closed) statsBtn.textContent = `Loading\u2026 ${n}/${total}`;
+          }, () => closed, () => applyLive(false));
+          if (closed) return;
+          statsBtn.textContent = "Stats & Liked Loaded";
+          statsBtn.className = "wf-st-chip-btn is-on";
+        } catch {
+          statsBtn.textContent = "Retry Load Stats";
+          statsBtn.disabled = false;
+        } finally {
+          statsLoading = false;
+          if (!closed) applyLive(true);
+        }
+      }
+      statsBtn.onclick = () => loadStats();
+      function submit(destination) {
+        if (!latestState) return;
+        result = {
+          existing: destination === "existing",
+          destination,
+          name: `${snapshot.name} \xB7 Filtered`.slice(0, 100),
+          sortMetric,
+          sortDir,
+          classified,
+          rules: latestState.rules,
+          keep: latestState.keep,
+          remove: latestState.remove,
+          unknown: latestState.unknown
+        };
+        dialog.close();
+      }
+      closeX.onclick = () => dialog.close();
+      queueBtn.onclick = () => !queueBtn.disabled && submit("queue");
+      modifyBtn.onclick = () => !modifyBtn.disabled && submit("existing");
+      createBtn.onclick = () => !createBtn.disabled && submit("copy");
+      renderBody();
+      if (enrich && (!bounds.plays.has || !bounds.pop.has || !bounds.bpm.has || !bounds.energy.has || !classified.some((t) => typeof t.isLiked === "boolean"))) {
+        loadStats();
+      }
+      document.body.append(dialog);
+      return new Promise((resolve) => {
+        dialog.onclose = () => {
+          closed = true;
+          dialog.remove();
+          resolve(result);
+        };
+        dialog.showModal();
+      });
+    };
+  }
+
+  // src/ui/sort-modal.js
+  function createSortModal(WayfinderCore3, WayfinderSort3) {
+    return function sortModal(snapshot, tracks, enrich, initial = "playcount") {
+      const dialog = element("dialog", "", "wf-studio");
+      dialog.setAttribute("aria-label", "Sort & Smart Shuffle");
+      let closed = false;
+      let loading = false;
+      let result = null;
+      let mode = "sort";
+      let shuffleMode = "artist";
+      let shuffleSeed = Date.now() & 65535;
+      let currentOrder = tracks.map((_, i) => i);
+      let query = "";
+      const loadedNeeds = /* @__PURE__ */ new Set();
+      const head = element("div", "", "wf-st-head");
+      const headLeft = element("div", "", "wf-st-head-left");
+      headLeft.append(
+        element("h2", "Sort & Smart Shuffle"),
+        element("span", snapshot.name, "wf-st-pl-pill")
+      );
+      const closeX = element("button", "\u2715", "wf-st-close");
+      closeX.type = "button";
+      head.append(headLeft, closeX);
+      const toolbar = element("div", "", "wf-st-toolbar");
+      const tabsWrap = element("div", "", "wf-st-tabs");
+      const searchInput = element("input", "", "wf-st-search");
+      searchInput.type = "search";
+      searchInput.placeholder = "Filter preview tracks\u2026";
+      toolbar.append(tabsWrap, searchInput);
+      const modeBtns = {};
+      for (const [id, label] of [["sort", "Sort by Metric"], ["shuffle", "Smart Shuffle"]]) {
+        const btn = element("button", label, "wf-st-tab" + (mode === id ? " is-active" : ""));
+        btn.type = "button";
+        btn.onclick = () => {
+          mode = id;
+          for (const [k, b] of Object.entries(modeBtns)) b.className = "wf-st-tab" + (k === mode ? " is-active" : "");
+          sortControls.hidden = mode !== "sort";
+          shuffleControls.hidden = mode !== "shuffle";
+          recompute();
+        };
+        modeBtns[id] = btn;
+        tabsWrap.append(btn);
+      }
+      const split = element("div", "", "wf-st-split");
+      const leftPane = element("div", "", "wf-st-pane");
+      const sortControls = element("div");
+      sortControls.style.cssText = "display:flex;flex-direction:column;gap:10px";
+      const metricSelect = element("select", "", "wf-st-select");
+      for (const m of WayfinderSort3.SORT_METRICS) {
+        const opt = element("option", m.label);
+        opt.value = m.id;
+        metricSelect.append(opt);
+      }
+      const dirRow = element("div", "", "wf-st-pills");
+      let direction = "desc";
+      const dirBtns = {};
+      for (const [v, lbl] of [["desc", "High \u2192 Low"], ["asc", "Low \u2192 High"]]) {
+        const btn = element("button", lbl, "wf-st-chip-btn" + (direction === v ? " is-on" : ""));
+        btn.type = "button";
+        btn.onclick = () => {
+          direction = v;
+          for (const [k, b] of Object.entries(dirBtns)) b.className = "wf-st-chip-btn" + (k === direction ? " is-on" : "");
+          recompute();
+        };
+        dirBtns[v] = btn;
+        dirRow.append(btn);
+      }
+      const loadBtn = element("button", "Load Metric Data", "wf-st-chip-btn");
+      loadBtn.type = "button";
+      loadBtn.style.display = "none";
+      sortControls.append(
+        element("div", "Sort Metric", "wf-st-sec-title"),
+        metricSelect,
+        element("div", "Direction", "wf-st-sec-title"),
+        dirRow,
+        loadBtn
+      );
+      const shuffleControls = element("div");
+      shuffleControls.hidden = true;
+      shuffleControls.style.cssText = "display:flex;flex-direction:column;gap:10px";
+      const shufPills = element("div", "", "wf-st-pills");
+      const shufBtns = {};
+      for (const [id, lbl] of [["artist", "Artist-Spaced Shuffle"], ["vibe_flow", "Vibe & Flow Shuffle"]]) {
+        const btn = element("button", lbl, "wf-st-chip-btn" + (shuffleMode === id ? " is-on" : ""));
+        btn.type = "button";
+        btn.onclick = () => {
+          shuffleMode = id;
+          for (const [k, b] of Object.entries(shufBtns)) b.className = "wf-st-chip-btn" + (k === shuffleMode ? " is-on" : "");
+          recompute();
+        };
+        shufBtns[id] = btn;
+        shufPills.append(btn);
+      }
+      const rerollBtn = element("button", "Re-shuffle Order", "wf-st-chip-btn");
+      rerollBtn.type = "button";
+      rerollBtn.onclick = () => {
+        shuffleSeed = shuffleSeed + 7919 & 65535;
+        recompute();
+      };
+      shuffleControls.append(
+        element("div", "Shuffle Algorithm", "wf-st-sec-title"),
+        shufPills,
+        rerollBtn
+      );
+      const nameInput = element("input", "", "wf-st-input");
+      nameInput.type = "text";
+      nameInput.maxLength = 100;
+      const noteText = element("small", "Sorting in place keeps each entry\u2019s date and contributor. Copies start with new dates and attribution.");
+      noteText.style.cssText = "color:#9a9a9a;line-height:1.45;font-size:12px";
+      leftPane.append(
+        sortControls,
+        shuffleControls,
+        element("div", "Copy Playlist Name", "wf-st-sec-title"),
+        nameInput,
+        noteText
+      );
+      const rightPane = element("div", "", "wf-st-pane-table");
+      const thead = element("div", "", "wf-st-thead cols-track");
+      const hIdx = element("span", "#");
+      const hTrk = element("span", "Track");
+      const hVal = element("span", "Metric");
+      hVal.style.textAlign = "right";
+      const hYr = element("span", "Year");
+      hYr.style.textAlign = "right";
+      const hDur = element("span", "Duration");
+      hDur.style.textAlign = "right";
+      thead.append(hIdx, hTrk, hVal, hYr, hDur);
+      const tableScroll = element("div", "", "wf-st-pane-scroll");
+      rightPane.append(thead, tableScroll);
+      split.append(leftPane, rightPane);
+      const foot = element("div", "", "wf-st-foot");
+      const statsPill = element("div", "", "wf-st-stats");
+      const actions = element("div", "", "wf-st-actions");
+      const closeBtn = element("button", "Close", "wf-st-btn is-ghost");
+      closeBtn.type = "button";
+      const queueBtn = element("button", "Add to Queue", "wf-st-btn is-ghost");
+      queueBtn.type = "button";
+      const copyBtn = element("button", "Create Copy", "wf-st-btn is-sec");
+      copyBtn.type = "button";
+      const applyBtn = element("button", "Sort In Place", "wf-st-btn is-primary");
+      applyBtn.type = "button";
+      actions.append(closeBtn, queueBtn, copyBtn, applyBtn);
+      foot.append(statsPill, actions);
+      dialog.append(head, toolbar, split, foot);
+      function currentMetricDef() {
+        return WayfinderSort3.SORT_METRICS.find((m) => m.id === metricSelect.value) || WayfinderSort3.SORT_METRICS[0];
+      }
+      async function ensureMetricData() {
+        const def = currentMetricDef();
+        if (!def.needs || loadedNeeds.has(def.needs) || !enrich) return;
+        loading = true;
+        metricSelect.disabled = true;
+        recompute();
+        loadBtn.style.display = "";
+        loadBtn.disabled = true;
+        applyBtn.disabled = true;
+        try {
+          await enrich(tracks, WayfinderSort3.needsFor(def.id), (n, total) => {
+            if (!closed) loadBtn.textContent = `Loading ${def.label}\u2026 ${n} / ${total}`;
+          }, () => closed);
+          if (closed) return;
+          loadedNeeds.add(def.needs);
+          loadBtn.style.display = "none";
+        } catch {
+          loadBtn.textContent = `Retry ${def.label}`;
+          loadBtn.disabled = false;
+        } finally {
+          metricSelect.disabled = false;
+          loading = false;
+          if (!closed) recompute();
+        }
+      }
+      loadBtn.onclick = () => ensureMetricData();
+      metricSelect.onchange = () => {
+        const def = currentMetricDef();
+        direction = def.defaultDir;
+        for (const [k, b] of Object.entries(dirBtns)) b.className = "wf-st-chip-btn" + (k === direction ? " is-on" : "");
+        recompute();
+        if (def.needs && !loadedNeeds.has(def.needs)) ensureMetricData();
+      };
+      searchInput.oninput = () => {
+        query = searchInput.value;
+        renderRows();
+      };
+      nameInput.addEventListener("input", () => {
+        nameInput.dataset.touched = "1";
+        recompute();
+      });
+      function renderRows() {
+        const def = currentMetricDef();
+        hVal.textContent = mode === "sort" ? def.label : "BPM \xB7 Key";
+        const q = query.trim().toLowerCase();
+        tableScroll.replaceChildren();
+        let shown = 0;
+        for (let pos = 0; pos < currentOrder.length; pos++) {
+          const t = tracks[currentOrder[pos]];
+          if (q && ![t.title, ...t.artists || [], t.albumName].filter(Boolean).join(" ").toLowerCase().includes(q)) continue;
+          shown++;
+          const row = element("div", "", "wf-st-row cols-track");
+          const idxEl = element("span", String(pos + 1), "wf-st-num");
+          idxEl.style.textAlign = "left";
+          const trackCell = element("div", "", "wf-st-track");
+          const art = trackArt(t, snapshot.playTrack);
+          const meta = element("div", "", "wf-st-meta");
+          meta.append(
+            element("span", t.title || t.uri, "wf-st-title"),
+            element("span", [t.artists?.join(", "), t.albumName || t.album].filter(Boolean).join(" \xB7 "), "wf-st-sub")
+          );
+          trackCell.append(art, meta);
+          const valCell = element("span", "", "wf-st-num is-green");
+          if (mode === "sort") {
+            if (def.id === "albumColor" && t.albumColor?.hex) {
+              const sw = element("span", "", "wf-st-swatch");
+              sw.style.background = t.albumColor.hex;
+              valCell.append(sw);
+            }
+            valCell.append(document.createTextNode(WayfinderSort3.formatMetricValue(t, def.id, WayfinderCore3)));
+          } else {
+            valCell.textContent = [t.bpm && Math.round(t.bpm) + " BPM", t.cam && WayfinderCore3.camStr(t.cam)].filter(Boolean).join(" \xB7 ") || "\u2014";
+          }
+          const yr = element("span", t.year ? String(t.year) : "\u2014", "wf-st-num");
+          const dur = element("span", WayfinderSort3.formatDuration(t.durationMs), "wf-st-num");
+          row.append(idxEl, trackCell, valCell, yr, dur);
+          tableScroll.append(row);
+        }
+        if (!shown) tableScroll.append(element("div", "No tracks match your filter.", "wf-st-empty"));
+      }
+      function recompute() {
+        const def = currentMetricDef();
+        if (!nameInput.dataset.touched) {
+          const suffix = mode === "sort" ? `(${def.label})` : shuffleMode === "vibe_flow" ? "(Vibe & Flow)" : "(Smart Shuffle)";
+          nameInput.value = `${snapshot.name} ${suffix}`.slice(0, 100);
+        }
+        let extraLabel = "";
+        let extraVal = "";
+        if (mode === "sort") {
+          const res = WayfinderSort3.sortOrder(tracks, { metric: def.id, direction });
+          currentOrder = res.order;
+          extraLabel = "MISSING";
+          extraVal = String(res.missingCount);
+        } else {
+          currentOrder = WayfinderSort3.smartShuffle(tracks, { mode: shuffleMode, Core: WayfinderCore3, seed: shuffleSeed });
+          let b2b = 0;
+          for (let i = 1; i < currentOrder.length; i++) {
+            const a = tracks[currentOrder[i - 1]].artists?.[0]?.toLowerCase();
+            const b = tracks[currentOrder[i]].artists?.[0]?.toLowerCase();
+            if (a && a === b) b2b++;
+          }
+          extraLabel = "BACK-TO-BACK";
+          extraVal = String(b2b);
+        }
+        statsPill.replaceChildren();
+        const sTot = element("span", "TRACKS");
+        sTot.append(element("b", String(tracks.length)));
+        const sEx = element("span", extraLabel);
+        sEx.append(element("b", extraVal, extraVal === "0" ? "is-green" : ""));
+        statsPill.append(sTot, sEx);
+        applyBtn.textContent = mode === "sort" ? "Sort In Place" : "Shuffle In Place";
+        const missingAll = mode === "sort" && Number(extraVal) === tracks.length;
+        applyBtn.disabled = missingAll || loading || !tracks.length || !snapshot.canEdit;
+        copyBtn.disabled = missingAll || loading || !tracks.length || !nameInput.value.trim();
+        queueBtn.disabled = missingAll || loading || !tracks.length;
+        renderRows();
+      }
+      function submit(destination) {
+        result = {
+          mode,
+          metric: metricSelect.value,
+          direction,
+          shuffleMode,
+          destination,
+          name: nameInput.value.trim() || snapshot.name,
+          order: currentOrder
+        };
+        dialog.close();
+      }
+      closeX.onclick = closeBtn.onclick = () => dialog.close();
+      queueBtn.onclick = () => !queueBtn.disabled && submit("queue");
+      copyBtn.onclick = () => !copyBtn.disabled && submit("copy");
+      applyBtn.onclick = () => !applyBtn.disabled && submit("existing");
+      if (initial === "shuffle") modeBtns.shuffle.click();
+      else {
+        metricSelect.value = initial;
+        metricSelect.onchange();
+      }
+      document.body.append(dialog);
+      return new Promise((resolve) => {
+        dialog.onclose = () => {
+          closed = true;
+          dialog.remove();
+          resolve(result);
+        };
+        dialog.showModal();
+      });
+    };
+  }
+
+  // src/ui/dedupe-modal.js
+  function createDedupeModal(WayfinderDedupe3, WayfinderSort3) {
+    return function dedupeModal(snapshot, tracks, enrich) {
+      const dialog = element("dialog", "", "wf-studio");
+      dialog.setAttribute("aria-label", "Duplicate Tracks Manager");
+      let closed = false;
+      let loading = false;
+      let result = null;
+      let mode = "exact";
+      let priority = "playcount";
+      let query = "";
+      let groups = [];
+      const uncheckedUids = /* @__PURE__ */ new Set();
+      const head = element("div", "", "wf-st-head");
+      const headLeft = element("div", "", "wf-st-head-left");
+      headLeft.append(
+        element("h2", "Duplicate Tracks Manager"),
+        element("span", snapshot.name, "wf-st-pl-pill")
+      );
+      const closeX = element("button", "\u2715", "wf-st-close");
+      closeX.type = "button";
+      closeX.setAttribute("aria-label", "Close");
+      head.append(headLeft, closeX);
+      const toolbar = element("div", "", "wf-st-toolbar");
+      const tabsWrap = element("div", "", "wf-st-tabs");
+      const searchInput = element("input", "", "wf-st-search");
+      searchInput.type = "search";
+      searchInput.placeholder = "Filter tracks or artists\u2026";
+      toolbar.append(tabsWrap, searchInput);
+      const subbar = element("div", "", "wf-st-subbar");
+      const subText = element("span", "Verified duplicates pre-selected for removal. Remaining tracks keep Date added & Added by.");
+      const ctrlWrap = element("div", "", "wf-st-controls");
+      const prioSelect = element("select", "", "wf-st-select");
+      for (const p of WayfinderDedupe3.DEDUPE_PRIORITIES) {
+        const opt = element("option", `Keep: ${p.label}`);
+        opt.value = p.id;
+        prioSelect.append(opt);
+      }
+      const statsBtn = element("button", "Load Plays & Popularity", "wf-st-chip-btn");
+      statsBtn.type = "button";
+      const strategy = element("select", "", "wf-st-select");
+      strategy.setAttribute("aria-label", "Duplicate strategy");
+      for (const m of WayfinderDedupe3.DEDUPE_MODES) {
+        const opt = element("option", m.label);
+        opt.value = m.id;
+        strategy.append(opt);
+      }
+      strategy.onchange = () => tabBtns.get(strategy.value).btn.click();
+      ctrlWrap.append(strategy, prioSelect, statsBtn);
+      subbar.append(subText, ctrlWrap);
+      const body = element("div", "", "wf-st-body");
+      const foot = element("div", "", "wf-st-foot");
+      const statsPill = element("div", "", "wf-st-stats");
+      const actions = element("div", "", "wf-st-actions");
+      const closeBtn = element("button", "Close", "wf-st-btn is-ghost");
+      closeBtn.type = "button";
+      const copyBtn = element("button", "Create Clean Copy", "wf-st-btn is-sec");
+      copyBtn.type = "button";
+      const removeBtn = element("button", "Remove Selected", "wf-st-btn is-danger");
+      removeBtn.type = "button";
+      const more = element("select", "", "wf-st-select");
+      more.setAttribute("aria-label", "Selected tracks");
+      for (const [value, label] of [["", "More\u2026"], ["archive", "Archive to playlist"], ["txt", "Export text"], ["json", "Export JSON"]]) {
+        const option = element("option", label);
+        option.value = value;
+        more.append(option);
+      }
+      more.onchange = () => {
+        const format = more.value;
+        more.value = "";
+        const { selected, kept } = selectedRemovals();
+        if (!format || !selected.length) return;
+        if (format === "archive") {
+          result = { mode, destination: "archive", name: (snapshot.name + " \xB7 Duplicates").slice(0, 100), keep: kept, remove: selected };
+          dialog.close();
+          return;
+        }
+        const rows = selected.map(({ title, artists, albumName, uri, isrc, durationMs }) => ({ title, artists, albumName, uri, isrc, durationMs }));
+        const text = format === "json" ? JSON.stringify(rows, null, 2) : rows.map((t) => [t.title, t.artists?.join(", "), t.albumName, t.uri].join(" \xB7 ")).join("\n");
+        const link = element("a");
+        link.href = URL.createObjectURL(new Blob([text], { type: format === "json" ? "application/json" : "text/plain" }));
+        link.download = "wayfinder-duplicates." + format;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1e3);
+      };
+      actions.append(closeBtn, more, copyBtn, removeBtn);
+      foot.append(statsPill, actions);
+      dialog.append(head, toolbar, subbar, body, foot);
+      const tabBtns = /* @__PURE__ */ new Map();
+      for (const m of WayfinderDedupe3.DEDUPE_MODES) {
+        const btn = element("button", "", "wf-st-tab" + (m.id === mode ? " is-active" : ""));
+        btn.type = "button";
+        const lbl = element("span", m.label);
+        const cnt = element("span", "0", "wf-st-tab-cnt");
+        btn.append(lbl, cnt);
+        btn.onclick = () => {
+          mode = strategy.value = m.id;
+          uncheckedUids.clear();
+          for (const [id, b] of tabBtns) b.btn.className = "wf-st-tab" + (id === mode ? " is-active" : "");
+          analyze();
+        };
+        tabBtns.set(m.id, { btn, cnt });
+        if (["exact", "possible"].includes(m.id)) tabsWrap.append(btn);
+      }
+      function refreshTabCounts() {
+        for (const m of WayfinderDedupe3.DEDUPE_MODES) {
+          const res = WayfinderDedupe3.analyze(tracks, { mode: m.id, priority });
+          const item = tabBtns.get(m.id);
+          if (item) item.cnt.textContent = String(res.remove.length);
+        }
+      }
+      function selectedRemovals() {
+        const { remove } = WayfinderDedupe3.applySwaps(tracks, groups);
+        const selected = remove.filter((t) => !uncheckedUids.has(t.uid));
+        const remSet = new Set(selected.map((t) => t.uid));
+        const kept = tracks.filter((t) => !remSet.has(t.uid));
+        return { selected, kept };
+      }
+      function formatDelta(ms, refMs) {
+        if (!Number.isFinite(ms) || !Number.isFinite(refMs)) return "";
+        const diff = Math.round((ms - refMs) / 1e3);
+        if (diff === 0) return "";
+        return (diff > 0 ? "+" : "") + diff + "s";
+      }
+      function render() {
+        const { selected, kept } = selectedRemovals();
+        const q = query.trim().toLowerCase();
+        const visibleGroups = q ? groups.filter((g) => g.entries.some((e) => [e.track.title, ...e.track.artists || [], e.track.albumName].filter(Boolean).join(" ").toLowerCase().includes(q))) : groups;
+        const allDupUids = [];
+        for (const g of visibleGroups) {
+          g.entries.forEach((e, idx) => {
+            if (idx !== g.keepIndex && e.track.uid) allDupUids.push(e.track.uid);
+          });
+        }
+        const allChecked = allDupUids.length > 0 && allDupUids.every((uid) => !uncheckedUids.has(uid));
+        body.replaceChildren();
+        const thead = element("div", "", "wf-st-thead cols-dedupe");
+        const selAll = element("input", "", "wf-st-chk");
+        selAll.type = "checkbox";
+        selAll.checked = allChecked;
+        selAll.disabled = !allDupUids.length;
+        selAll.onchange = () => {
+          for (const uid of allDupUids) {
+            if (selAll.checked) uncheckedUids.delete(uid);
+            else uncheckedUids.add(uid);
+          }
+          render();
+        };
+        const selLabel = element("span", `Select All (${allDupUids.length})`);
+        const hMatch = element("span", "Status");
+        hMatch.style.textAlign = "right";
+        const hPlays = element("span", "Plays", "wf-st-hide-sm");
+        hPlays.style.textAlign = "right";
+        const hYear = element("span", "Year", "wf-st-hide-sm");
+        hYear.style.textAlign = "right";
+        const hDur = element("span", "Duration");
+        hDur.style.textAlign = "right";
+        const hAct = element("span", "");
+        thead.append(selAll, selLabel, hMatch, hPlays, hYear, hDur, hAct);
+        body.append(thead);
+        if (!visibleGroups.length) {
+          body.append(element("div", groups.length ? "No duplicate groups match your filter." : `No duplicates found across ${tracks.length} tracks in this mode.`, "wf-st-empty"));
+        } else {
+          for (const g of visibleGroups) {
+            const card = element("div", "", "wf-st-group");
+            const keptEntry = g.entries[g.keepIndex] || g.entries[0];
+            const keptTrack = keptEntry.track;
+            const ordered = [g.keepIndex, ...g.entries.map((_, i) => i).filter((i) => i !== g.keepIndex)];
+            for (const idx of ordered) {
+              const entry = g.entries[idx];
+              const t = entry.track;
+              const isKept = idx === g.keepIndex;
+              const row = element("div", "", `wf-st-row cols-dedupe ${isKept ? "is-kept" : "is-dup"}`);
+              const leftCell = element("div");
+              if (!isKept) {
+                const chk = element("input", "", "wf-st-chk");
+                chk.type = "checkbox";
+                chk.checked = !uncheckedUids.has(t.uid);
+                chk.onchange = () => {
+                  if (chk.checked) uncheckedUids.delete(t.uid);
+                  else uncheckedUids.add(t.uid);
+                  renderFooterOnly();
+                };
+                leftCell.append(chk);
+              }
+              const trackCell = element("div", "", "wf-st-track");
+              const art = trackArt(t, snapshot.playTrack);
+              const meta = element("div", "", "wf-st-meta");
+              meta.append(
+                element("span", t.title || t.uri, "wf-st-title"),
+                element("span", [t.artists?.join(", "), t.albumName || t.album, t.isrc, t.addedBy, String(t.addedAt ?? "").slice(0, 10)].filter(Boolean).join(" \xB7 "), "wf-st-sub")
+              );
+              trackCell.append(art, meta);
+              const badges = element("div", "", "wf-st-badges");
+              badges.append(element("span", isKept ? "Kept" : "Duplicate", `wf-st-badge ${isKept ? "is-kept" : "is-dup"}`));
+              const matchTag = isKept ? entry.bucket.toUpperCase() : t.uri === keptTrack.uri ? "Same URI" : t.isrc && t.isrc === keptTrack.isrc ? "Same ISRC" : mode === "possible" ? "Similar title" : entry.bucket.toUpperCase();
+              badges.append(element("span", matchTag, `wf-st-badge ${t.uri === keptTrack.uri || isKept ? "is-same" : "is-match"}`));
+              const plays = element("span", t.playcount != null ? WayfinderSort3.formatCompact(t.playcount) : t.popularity != null ? `${t.popularity}/100` : "\u2014", "wf-st-num is-green wf-st-hide-sm");
+              const yr = element("span", t.year ? String(t.year) : "\u2014", "wf-st-num wf-st-hide-sm");
+              const dur = element("span", WayfinderSort3.formatDuration(t.durationMs), "wf-st-num");
+              if (!isKept) {
+                const delta = formatDelta(t.durationMs, keptTrack.durationMs);
+                if (delta) dur.append(element("span", delta, "wf-st-delta"));
+              }
+              const actCell = element("div");
+              actCell.style.display = "flex";
+              actCell.style.justifyContent = "flex-end";
+              if (!isKept) {
+                const swap = element("button", "Keep \u21C4", "wf-st-swap");
+                swap.type = "button";
+                swap.onclick = () => {
+                  if (uncheckedUids.has(t.uid)) uncheckedUids.add(keptTrack.uid);
+                  else uncheckedUids.delete(keptTrack.uid);
+                  uncheckedUids.delete(t.uid);
+                  g.keepIndex = idx;
+                  render();
+                };
+                actCell.append(swap);
+              }
+              row.append(leftCell, trackCell, badges, plays, yr, dur, actCell);
+              card.append(row);
+            }
+            body.append(card);
+          }
+        }
+        renderFooterOnly(selected, kept);
+      }
+      function renderFooterOnly(preSel, preKept) {
+        const { selected, kept } = preSel && preKept ? { selected: preSel, kept: preKept } : selectedRemovals();
+        statsPill.replaceChildren();
+        const sTot = element("span", "TOTAL");
+        sTot.append(element("b", String(tracks.length)));
+        const sRem = element("span", "REMOVE");
+        sRem.append(element("b", String(selected.length), "is-red"));
+        const sKep = element("span", "KEPT");
+        sKep.append(element("b", String(kept.length), "is-green"));
+        statsPill.append(sTot, sRem, sKep);
+        copyBtn.textContent = `Create Clean Copy (${kept.length})`;
+        more.disabled = copyBtn.disabled = loading || !selected.length;
+        removeBtn.textContent = `Remove Selected (${selected.length})`;
+        removeBtn.disabled = loading || !selected.length || !snapshot.canEdit;
+      }
+      function analyze() {
+        const res = WayfinderDedupe3.analyze(tracks, { mode, priority });
+        groups = res.groups;
+        subText.textContent = WayfinderDedupe3.DEDUPE_MODES.find((m) => m.id === mode).desc;
+        if (mode === "possible") {
+          for (const track of tracks) uncheckedUids.add(track.uid);
+        }
+        refreshTabCounts();
+        render();
+      }
+      statsBtn.onclick = async () => {
+        if (!enrich || loading) return;
+        loading = statsBtn.disabled = true;
+        try {
+          await enrich(tracks, { needPlaycount: true, needPopularity: true, needReleaseDate: true }, (n, total) => {
+            if (!closed) statsBtn.textContent = `Loading stats\u2026 ${n} / ${total}`;
+          }, () => closed);
+          if (closed) return;
+          statsBtn.textContent = "Plays & Popularity Loaded";
+          statsBtn.className = "wf-st-chip-btn is-on";
+        } catch {
+          statsBtn.textContent = "Stats Unavailable \xB7 Retry";
+          statsBtn.disabled = false;
+        } finally {
+          loading = false;
+          if (!closed) render();
+        }
+      };
+      prioSelect.onchange = () => {
+        priority = prioSelect.value;
+        analyze();
+      };
+      searchInput.oninput = () => {
+        query = searchInput.value;
+        render();
+      };
+      closeX.onclick = closeBtn.onclick = () => dialog.close();
+      copyBtn.onclick = () => {
+        if (copyBtn.disabled) return;
+        const { selected, kept } = selectedRemovals();
+        result = { mode, destination: "copy", name: `${snapshot.name} \xB7 Clean`.slice(0, 100), keep: kept, remove: selected, groups };
+        dialog.close();
+      };
+      removeBtn.onclick = () => {
+        if (removeBtn.disabled) return;
+        const { selected, kept } = selectedRemovals();
+        result = { mode, destination: "existing", name: snapshot.name, keep: kept, remove: selected, groups };
+        dialog.close();
+      };
+      analyze();
       document.body.append(dialog);
       return new Promise((resolve) => {
         dialog.onclose = () => {
@@ -6905,7 +10158,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     const nameInput = document.createElement("input");
     nameInput.type = "text";
     nameInput.value = defaultName || `Wayfinder \u2014 ${seeds[0]?.name || "Custom Mix"}`;
-    nameInput.style.cssText = "background:var(--wayfinder-surface);color:var(--wayfinder-text);font:inherit;border:1px solid #696969;padding:8px 10px;border-radius:8px;width:58%;font-weight:400";
+    nameInput.style.cssText = "background:#1e1e1e;color:#ffffff;font:inherit;border:1px solid rgba(255,255,255,.13);padding:8px 12px;border-radius:9px;width:58%;font-weight:400";
     nameInput.oninput = () => {
       customName = !!nameInput.value.trim();
     };
@@ -6928,7 +10181,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       const box = document.createElement("input");
       box.type = "checkbox";
       box.checked = checked;
-      box.style.cssText = "width:18px;height:18px;accent-color:#65dcff;cursor:pointer";
+      box.style.cssText = "width:18px;height:18px;accent-color:var(--wayfinder-accent);cursor:pointer";
       row.append(box);
       return { row, box };
     };
@@ -7653,13 +10906,21 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
   function createUI({
     Core = import_core.default,
     Filter = import_filter.default,
-    Transitions = import_transitions.default
+    Transitions = import_transitions.default,
+    Sort = import_sort.default,
+    Dedupe = import_dedupe.default
   } = {}) {
     injectStyles(document);
-    const hud = createHud();
+    const hud = createHud(Sort.SORT_METRICS);
+    const customFilterModal = createCustomFilterModal(Core, Filter, Sort);
     return {
+      reviewRemoval,
       confirm: createConfirmModal(Core),
-      filterModal: createFilterModal(Core, Filter),
+      genreFilterModal: createGenreFilterModal(Core, Filter, Sort),
+      vibeFilterModal: createVibeFilterModal(Core, Filter, Sort),
+      customFilterModal,
+      sortModal: createSortModal(Core, Sort),
+      dedupeModal: createDedupeModal(Dedupe, Sort),
       crawlerModal,
       crawlerPreviewModal: createCrawlerPreviewModal(Core),
       tune: createTuneModal(Transitions),
@@ -8375,7 +11636,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       try {
         const failedIds = [];
         let nextIdx = 0;
-        const workers = Array.from({ length: Math.min(8, toFetch.length) }, async () => {
+        const workers = Array.from({ length: Math.min(16, toFetch.length) }, async () => {
           while (nextIdx < toFetch.length) {
             checkAborted(signal);
             const id = toFetch[nextIdx++];
@@ -8481,18 +11742,39 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         throw Error("could not load the entire playlist");
       return describe(contents.items.filter(supported), progress, signal);
     }
-    async function describe(items, progress, signal) {
+    async function describe(items, progress, signal, opts = {}) {
       checkAborted(signal);
       const ids = [...new Set(items.map((it) => it.uri.split(":")[2]))];
       const v2Keys = ids.map((id) => "v2:" + id);
-      const [{ features: f, failed, total }, v2Cached] = await Promise.all([
-        audioFeatures(ids, progress, signal),
-        cacheGet(v2Keys).catch(() => ({}))
-      ]);
-      checkAborted(signal);
-      if (total >= 5 && failed / total > 0.3) {
-        say(`warning: audio features unavailable for ${failed}/${total} tracks (using available metadata)`);
+      let f = /* @__PURE__ */ Object.create(null);
+      let failed = 0;
+      let total = ids.length;
+      let v2Cached = {};
+      if (opts.skipAudioFetch) {
+        const [rawAudio, v2Res] = await Promise.all([
+          cacheGet(ids).catch(() => ({})),
+          cacheGet(v2Keys).catch(() => ({}))
+        ]);
+        v2Cached = v2Res || {};
+        for (const id of ids) {
+          const valid = validatedAudio(rawAudio?.[id], id);
+          if (valid) f[id] = valid;
+        }
+        progress?.(ids.length, ids.length);
+      } else {
+        const [afRes, v2Res] = await Promise.all([
+          audioFeatures(ids, progress, signal),
+          cacheGet(v2Keys).catch(() => ({}))
+        ]);
+        f = afRes.features;
+        failed = afRes.failed;
+        total = afRes.total;
+        v2Cached = v2Res || {};
+        if (total >= 5 && failed / total > 0.3) {
+          say(`warning: audio features unavailable for ${failed}/${total} tracks (using available metadata)`);
+        }
       }
+      checkAborted(signal);
       const v2Fresh = {};
       const described = items.map((it) => {
         const tid = it.uri.split(":")[2];
@@ -8530,6 +11812,18 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
           artists: (it.artists || []).map((x) => x.name),
           artistIds: (it.artists || []).map((x) => x.uri || x.id || x.name).filter(Boolean),
           album: it.album?.uri || it.album?.name || "",
+          albumName: it.album?.name || "",
+          isrc: it.isrc || it.external_ids?.isrc || null,
+          albumTrackCount: it.album?.totalTracks ?? it.album?.total_tracks,
+          albumType: String(it.album?.albumType || it.album?.type || "").toLowerCase(),
+          albumImage: it.album?.images?.[0]?.url || it.images?.[0]?.url || "",
+          releaseDate: it.release?.isoString || it.album?.releaseDate?.isoString || null,
+          addedAt: it.addedAt || null,
+          addedBy: it.addedBy?.displayName || it.addedBy?.username || it.addedBy?.uri || null,
+          unavailable: [it.isPlayable, it.is_playable, it.playability?.playable].includes(false),
+          explicit: it.isExplicit ?? it.explicit ?? null,
+          popularity: Number.isFinite(it.popularity) ? it.popularity : null,
+          playcount: it.playcount != null && it.playcount !== "" && Number.isFinite(Number(it.playcount)) ? Number(it.playcount) : null,
           durationMs,
           year: rawYear ?? effV2.year ?? null,
           cam: camV2 || camV1,
@@ -8558,6 +11852,439 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       }
       return described;
     }
+    function rgbToHsl(r, g, b) {
+      const rn = r / 255, gn = g / 255, bn = b / 255;
+      const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn);
+      const l = (max + min) / 2;
+      let h = 0, s = 0;
+      if (max !== min) {
+        const d = max - min;
+        s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+        if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+        else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+        else h = ((rn - gn) / d + 4) / 6;
+      }
+      const hex = "#" + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+      return { h, s, l, hex };
+    }
+    function extractImageColor(url) {
+      if (!url || typeof Image === "undefined" || typeof document === "undefined") return Promise.resolve(null);
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        const timer = setTimeout(() => resolve(null), 4e3);
+        img.onload = () => {
+          clearTimeout(timer);
+          try {
+            const canvas = document.createElement("canvas");
+            canvas.width = 16;
+            canvas.height = 16;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) return resolve(null);
+            ctx.drawImage(img, 0, 0, 16, 16);
+            const data = ctx.getImageData(0, 0, 16, 16).data;
+            let rSum = 0, gSum = 0, bSum = 0, wSum = 0;
+            for (let i = 0; i < data.length; i += 4) {
+              const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
+              if (a < 128) continue;
+              const sat = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
+              const w = 0.25 + sat * 1.5;
+              rSum += r * w;
+              gSum += g * w;
+              bSum += b * w;
+              wSum += w;
+            }
+            resolve(wSum > 0 ? rgbToHsl(rSum / wSum, gSum / wSum, bSum / wSum) : null);
+          } catch {
+            resolve(null);
+          }
+        };
+        img.onerror = () => {
+          clearTimeout(timer);
+          resolve(null);
+        };
+        img.src = url;
+      });
+    }
+    async function fetchWebApiJson(url, signal) {
+      checkAborted(signal);
+      if (typeof Spicetify2.CosmosAsync?.get === "function") {
+        try {
+          const res = await Promise.race([
+            Spicetify2.CosmosAsync.get(url),
+            new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 1e4))
+          ]);
+          if (res && typeof res === "object" && !res.error) return res;
+        } catch (e) {
+          if (signal?.aborted || isAbortError(e)) throw abortError();
+        }
+      }
+      for (let attempt = 0; attempt < 2; attempt++) {
+        checkAborted(signal);
+        const tok = await token(attempt > 0);
+        const res = await fetch(url, {
+          headers: { Authorization: `Bearer ${tok}` },
+          signal: buildFetchSignal(signal, 1e4)
+        });
+        if (res.status === 401 && attempt === 0) continue;
+        if (res.ok) return res.json();
+        return null;
+      }
+      return null;
+    }
+    async function enrichTrackStats(tracks, opts = {}, progress, signal, onPartial) {
+      checkAborted(signal);
+      const {
+        needPlaycount = false,
+        needPopularity = false,
+        needMonthlyListeners = false,
+        needAlbumColor = false,
+        needReleaseDate = false,
+        needTrueReleaseDate = false,
+        needFollowed = false,
+        needLiked = false,
+        needAudio = false
+      } = opts;
+      const fresh = /* @__PURE__ */ Object.create(null);
+      const tids = [...new Set(tracks.map((t) => t.uri?.split(":")[2]).filter(Boolean))];
+      let progDone = 0;
+      let progTotal = 0;
+      const addProgTotal = (n) => {
+        if (n > 0) {
+          progTotal += n;
+          if (!signal?.aborted) progress?.(progDone, progTotal);
+        }
+      };
+      const bumpProg = (n = 1) => {
+        if (n > 0) {
+          progDone += n;
+          if (!signal?.aborted) progress?.(Math.min(progDone, progTotal), Math.max(progTotal, progDone));
+        }
+      };
+      const tasks = [];
+      if ((needLiked || needFollowed) && typeof Platform.LibraryAPI?.contains === "function") {
+        tasks.push((async () => {
+          const uris = [...new Set(tracks.flatMap((t) => [
+            ...needLiked ? [t.uri] : [],
+            ...needFollowed ? (t.artistIds || []).filter((id) => id.startsWith("spotify:artist:")) : []
+          ]))];
+          const batches = [];
+          for (let i = 0; i < uris.length; i += 50) batches.push(uris.slice(i, i + 50));
+          addProgTotal(batches.length);
+          const likedMap = /* @__PURE__ */ new Map();
+          let bIdx = 0;
+          const workers = Array.from({ length: Math.min(8, batches.length) }, async () => {
+            while (bIdx < batches.length) {
+              checkAborted(signal);
+              const batch = batches[bIdx++];
+              try {
+                const flags = await Platform.LibraryAPI.contains(...batch);
+                if (Array.isArray(flags)) batch.forEach((u, idx) => {
+                  if (typeof flags[idx] === "boolean") likedMap.set(u, flags[idx]);
+                });
+              } catch (e) {
+                if (signal?.aborted || isAbortError(e)) throw abortError();
+              }
+              bumpProg(1);
+            }
+          });
+          await Promise.all(workers);
+          for (const t of tracks) {
+            if (needFollowed) t.followed = (t.artistIds || []).map((id) => likedMap.get(id));
+            if (likedMap.has(t.uri)) t.isLiked = likedMap.get(t.uri);
+          }
+          if (!signal?.aborted) onPartial?.("liked");
+        })());
+      }
+      if (needPopularity || needReleaseDate || needTrueReleaseDate) {
+        tasks.push((async () => {
+          const metaKeys = tids.map((id) => "trm:" + id);
+          const cached = await cacheGet(metaKeys).catch(() => ({}));
+          const applyMeta = () => {
+            for (const t of tracks) {
+              const rec = cached["trm:" + t.uri?.split(":")[2]];
+              if (!rec) continue;
+              if (rec.popularity != null && t.popularity == null) t.popularity = rec.popularity;
+              if (rec.releaseDate && !t.releaseDate) {
+                t.releaseDate = rec.releaseDate;
+                const y = Number(String(rec.releaseDate).slice(0, 4));
+                if (!t.year && Number.isFinite(y) && y > 1900 && y < 2100) t.year = y;
+              }
+              t.isrc ??= rec.isrc;
+              t.albumTrackCount ??= rec.albumTrackCount;
+              if (rec.albumType) t.albumType = rec.albumType;
+              if (rec.albumName && !t.albumName) t.albumName = rec.albumName;
+            }
+          };
+          const missing = tids.filter((id) => !cached["trm:" + id]);
+          if (missing.length < tids.length) {
+            applyMeta();
+            if (!signal?.aborted) onPartial?.("meta");
+          }
+          const batches = [];
+          for (let i = 0; i < missing.length; i += 50) batches.push(missing.slice(i, i + 50));
+          addProgTotal(missing.length);
+          let bIdx = 0;
+          const workers = Array.from({ length: Math.min(6, batches.length) }, async () => {
+            while (bIdx < batches.length) {
+              checkAborted(signal);
+              const batch = batches[bIdx++];
+              try {
+                const json = await fetchWebApiJson(`https://api.spotify.com/v1/tracks?ids=${batch.join(",")}`, signal);
+                for (const item of json?.tracks || []) {
+                  if (!item?.id) continue;
+                  const rec = {
+                    popularity: Number.isFinite(item.popularity) ? item.popularity : null,
+                    releaseDate: item.album?.release_date || null,
+                    isrc: item.external_ids?.isrc,
+                    albumTrackCount: item.album?.total_tracks,
+                    albumType: String(item.album?.album_type || "").toLowerCase(),
+                    albumName: item.album?.name || ""
+                  };
+                  cached["trm:" + item.id] = rec;
+                  fresh["trm:" + item.id] = rec;
+                }
+              } catch (e) {
+                if (signal?.aborted || isAbortError(e)) throw abortError();
+              }
+              bumpProg(batch.length);
+            }
+          });
+          await Promise.all(workers);
+          applyMeta();
+          if (needTrueReleaseDate) {
+            const earliest = /* @__PURE__ */ new Map();
+            const normKey = (t) => `${String(t.title || "").toLowerCase().replace(/\s*[(\[].*$/, "").replace(/\s+[-–—]\s+.*$/, "").trim()}|${String(t.artists?.[0] || "").toLowerCase().trim()}`;
+            for (const t of tracks) {
+              const k = normKey(t);
+              const raw = t.releaseDate || (t.year ? `${t.year}-01-01` : null);
+              if (!raw) continue;
+              const ms = Date.parse(raw);
+              if (!Number.isFinite(ms)) continue;
+              const prev = earliest.get(k);
+              if (!prev || ms < prev.ms) earliest.set(k, { ms, raw, year: Number(String(raw).slice(0, 4)) });
+            }
+            for (const t of tracks) {
+              const best = earliest.get(normKey(t));
+              if (best) {
+                t.trueReleaseDate = best.raw;
+                t.trueReleaseYear = best.year;
+              }
+            }
+          }
+          if (!signal?.aborted) onPartial?.("meta");
+        })());
+      }
+      if (needPlaycount && Spicetify2.GraphQL?.Request) {
+        tasks.push((async () => {
+          const parsePc = (v) => v != null && v !== "" && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null;
+          const pcKeys = tids.map((id) => "pc:" + id);
+          const cached = await cacheGet(pcKeys).catch(() => ({}));
+          const applyPc = () => {
+            for (const t of tracks) {
+              const val = cached["pc:" + t.uri?.split(":")[2]];
+              if (Number.isFinite(val)) t.playcount = val;
+            }
+          };
+          const missingSet = new Set(tids.filter((id) => !Number.isFinite(cached["pc:" + id])));
+          if (missingSet.size < tids.length) {
+            applyPc();
+            if (!signal?.aborted) onPartial?.("playcount");
+          }
+          addProgTotal(missingSet.size);
+          const defs = Spicetify2.GraphQL.Definitions || {};
+          let newlyFound = 0;
+          if (missingSet.size && defs.getAlbum) {
+            const albumUris = [...new Set(
+              tracks.filter((t) => missingSet.has(t.uri?.split(":")[2]) && /^spotify:album:[a-zA-Z0-9]+$/.test(t.album || "")).map((t) => t.album)
+            )];
+            let aIdx = 0;
+            const aWorkers = Array.from({ length: Math.min(16, albumUris.length) }, async () => {
+              while (aIdx < albumUris.length) {
+                checkAborted(signal);
+                const albumUri = albumUris[aIdx++];
+                try {
+                  const res = await Promise.race([
+                    Spicetify2.GraphQL.Request(defs.getAlbum, { uri: albumUri, locale: "", offset: 0, limit: 300 }),
+                    new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))
+                  ]);
+                  const items = res?.data?.albumUnion?.tracksV2?.items || res?.data?.albumUnion?.tracks?.items || [];
+                  let hit = 0;
+                  for (const entry of items) {
+                    const tr = entry?.track || entry;
+                    const id = tr?.uri?.split(":")[2];
+                    const raw = parsePc(tr?.playcount);
+                    if (id && raw != null) {
+                      cached["pc:" + id] = raw;
+                      fresh["pc:" + id] = raw;
+                      if (missingSet.delete(id)) hit++;
+                    }
+                  }
+                  if (hit > 0) {
+                    bumpProg(hit);
+                    newlyFound += hit;
+                    if (newlyFound >= 25) {
+                      newlyFound = 0;
+                      applyPc();
+                      if (!signal?.aborted) onPartial?.("playcount");
+                    }
+                  }
+                } catch (e) {
+                  if (signal?.aborted || isAbortError(e)) throw abortError();
+                }
+              }
+            });
+            await Promise.all(aWorkers);
+            applyPc();
+            if (!signal?.aborted) onPartial?.("playcount");
+          }
+          const stillMissing = [...missingSet];
+          if (stillMissing.length && defs.getTrack) {
+            let idx = 0;
+            const workers = Array.from({ length: Math.min(16, stillMissing.length) }, async () => {
+              while (idx < stillMissing.length) {
+                checkAborted(signal);
+                const id = stillMissing[idx++];
+                try {
+                  const res = await Promise.race([
+                    Spicetify2.GraphQL.Request(defs.getTrack, { uri: "spotify:track:" + id }),
+                    new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 5e3))
+                  ]);
+                  const raw = parsePc(res?.data?.trackUnion?.playcount);
+                  if (raw != null) {
+                    cached["pc:" + id] = raw;
+                    fresh["pc:" + id] = raw;
+                  }
+                } catch (e) {
+                  if (signal?.aborted || isAbortError(e)) throw abortError();
+                }
+                bumpProg(1);
+              }
+            });
+            await Promise.all(workers);
+          } else if (stillMissing.length) {
+            bumpProg(stillMissing.length);
+          }
+          applyPc();
+          if (!signal?.aborted) onPartial?.("playcount");
+        })());
+      }
+      if (needAudio) {
+        tasks.push((async () => {
+          const missingAudioIds = [...new Set(tracks.filter((t) => t.energy == null || t.bpm == null).map((t) => t.uri?.split(":")[2]).filter(Boolean))];
+          if (!missingAudioIds.length) return;
+          addProgTotal(missingAudioIds.length);
+          let lastDone = 0;
+          const { features: f } = await audioFeatures(missingAudioIds, (d) => {
+            const delta = d - lastDone;
+            if (delta > 0) {
+              lastDone = d;
+              bumpProg(delta);
+            }
+          }, signal);
+          for (const t of tracks) {
+            const a = f[t.uri?.split(":")[2]];
+            if (!a) continue;
+            if (t.bpm == null && a.tempo != null) t.bpm = a.tempo;
+            if (!t.cam) {
+              const c = Core.camelot(a.key, a.mode);
+              if (c) {
+                t.cam = c;
+                t.keySource = "v1";
+              }
+            }
+            t.energy ??= a.energy ?? null;
+            t.danceability ??= a.danceability ?? null;
+            t.valence ??= a.valence ?? null;
+            t.acousticness ??= a.acousticness ?? null;
+            t.instrumentalness ??= a.instrumentalness ?? null;
+            t.speechiness ??= a.speechiness ?? null;
+            t.loudness ??= a.loudness ?? null;
+            t.liveness ??= a.liveness ?? null;
+            t.timeSignature ??= a.time_signature ?? null;
+          }
+          if (!signal?.aborted) onPartial?.("audio");
+        })());
+      }
+      if (needMonthlyListeners) {
+        tasks.push((async () => {
+          const aids = [...new Set(tracks.map((t) => {
+            const first = t.artistIds?.[0] || "";
+            return /^spotify:artist:[a-zA-Z0-9]+$/.test(first) ? first.split(":")[2] : /^[a-zA-Z0-9]{22}$/.test(first) ? first : null;
+          }).filter(Boolean))];
+          const mlKeys = aids.map((id) => "ml:" + id);
+          const cached = await cacheGet(mlKeys).catch(() => ({}));
+          const missing = aids.filter((id) => !Number.isFinite(cached["ml:" + id]));
+          addProgTotal(missing.length);
+          if (missing.length && Spicetify2.GraphQL?.Request && Spicetify2.GraphQL?.Definitions?.queryArtistOverview) {
+            let idx = 0;
+            const workers = Array.from({ length: Math.min(14, missing.length) }, async () => {
+              while (idx < missing.length) {
+                checkAborted(signal);
+                const id = missing[idx++];
+                try {
+                  const res = await Promise.race([
+                    Spicetify2.GraphQL.Request(Spicetify2.GraphQL.Definitions.queryArtistOverview, { uri: "spotify:artist:" + id, locale: "", includePrerelease: false }),
+                    new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 5e3))
+                  ]);
+                  const raw = Number(res?.data?.artistUnion?.stats?.monthlyListeners);
+                  if (Number.isFinite(raw) && raw >= 0) {
+                    cached["ml:" + id] = raw;
+                    fresh["ml:" + id] = raw;
+                  }
+                } catch (e) {
+                  if (signal?.aborted || isAbortError(e)) throw abortError();
+                }
+                bumpProg(1);
+              }
+            });
+            await Promise.all(workers);
+          }
+          for (const t of tracks) {
+            const first = t.artistIds?.[0] || "";
+            const aid = /^spotify:artist:[a-zA-Z0-9]+$/.test(first) ? first.split(":")[2] : /^[a-zA-Z0-9]{22}$/.test(first) ? first : null;
+            if (aid && Number.isFinite(cached["ml:" + aid])) t.monthlyListeners = cached["ml:" + aid];
+          }
+          if (!signal?.aborted) onPartial?.("monthlyListeners");
+        })());
+      }
+      if (needAlbumColor) {
+        tasks.push((async () => {
+          const urls = [...new Set(tracks.map((t) => t.albumImage).filter(Boolean))];
+          const colKeys = urls.map((u) => "col:" + u);
+          const cached = await cacheGet(colKeys).catch(() => ({}));
+          const missing = urls.filter((u) => !cached["col:" + u]);
+          addProgTotal(missing.length);
+          let idx = 0;
+          const workers = Array.from({ length: Math.min(16, missing.length) }, async () => {
+            while (idx < missing.length) {
+              checkAborted(signal);
+              const url = missing[idx++];
+              const col = await extractImageColor(url);
+              if (col) {
+                cached["col:" + url] = col;
+                fresh["col:" + url] = col;
+              }
+              bumpProg(1);
+            }
+          });
+          await Promise.all(workers);
+          for (const t of tracks) {
+            if (t.albumImage && cached["col:" + t.albumImage]) t.albumColor = cached["col:" + t.albumImage];
+          }
+          if (!signal?.aborted) onPartial?.("albumColor");
+        })());
+      }
+      try {
+        await Promise.all(tasks);
+      } finally {
+        if (Object.keys(fresh).length) {
+          cachePut(fresh).catch(() => {
+          });
+        }
+      }
+      return tracks;
+    }
     return {
       token,
       abortError,
@@ -8567,7 +12294,8 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       audioFeatures,
       supported,
       loadTracks,
-      describe
+      describe,
+      enrichTrackStats
     };
   }
 
@@ -8579,6 +12307,8 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     loadTray,
     start,
     filterPlaylist,
+    sortOrShufflePlaylist,
+    dedupePlaylist,
     tuneTransitions,
     openCrawler,
     addToTray
@@ -8610,7 +12340,12 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         trayCount,
         onMixExisting: () => start(uri, true),
         onMixCopy: () => start(uri, false),
-        onFilter: () => playlists.run(uri, () => filterPlaylist(uri)),
+        onSortShuffle: (metric) => playlists.run(uri, () => sortOrShufflePlaylist(uri, metric)),
+        onDedupe: () => playlists.run(uri, () => dedupePlaylist(uri)),
+        onGenreFilter: () => playlists.run(uri, () => filterPlaylist(uri, "genre")),
+        onVibeFilter: () => playlists.run(uri, () => filterPlaylist(uri, "vibe")),
+        onCustomFilter: (preset) => playlists.run(uri, () => filterPlaylist(uri, "custom", preset)),
+        onFilter: () => playlists.run(uri, () => filterPlaylist(uri, "custom")),
         onAutoTune: () => playlists.run(uri, () => tuneTransitions(uri, { autoApply: true, notify: true })),
         onTune: () => playlists.run(uri, () => tuneTransitions(uri)),
         onResume: () => playlists.run(uri, () => playlists.recover(uri, false)),
@@ -8841,6 +12576,8 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     WayfinderCrawlerAdapter: WayfinderCrawlerAdapter2,
     WayfinderTransitions: WayfinderTransitions3,
     WayfinderFilter: WayfinderFilter3,
+    WayfinderSort: WayfinderSort3,
+    WayfinderDedupe: WayfinderDedupe3,
     WayfinderUI: WayfinderUI2,
     WayfinderPlaylist: WayfinderPlaylist2
   }) {
@@ -8861,7 +12598,8 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       audioFeatures,
       supported,
       loadTracks,
-      describe
+      describe,
+      enrichTrackStats
     } = createAudioClient({ Platform, Spicetify, Core, playlists, cacheGet, cachePut, say });
     function matchesCopy(items, uris) {
       return items.length === uris.length && items.every((item, i) => item.uri === uris[i]);
@@ -9088,23 +12826,96 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       const adapter = getCrawlerAdapter();
       const tags = /* @__PURE__ */ new Map();
       const ids = [...new Set(tracks.flatMap((t) => t.artistIds).filter((id) => /^spotify:artist:[a-zA-Z0-9]+$/.test(id)))];
-      let cursor = 0;
-      async function worker() {
-        while (cursor < ids.length && !cancelled()) {
-          const id = ids[cursor++];
-          const genres = await adapter.getArtistGenres(id);
-          tags.set(id, genres);
-          progress(tags.size, ids.length);
-        }
+      const cacheKeys = ids.map((id) => "gn:" + id.split(":")[2]);
+      const cached = await cacheGet(cacheKeys).catch(() => ({}));
+      const fresh = /* @__PURE__ */ Object.create(null);
+      const missing = [];
+      for (const id of ids) {
+        const aid = id.split(":")[2];
+        if (Array.isArray(cached["gn:" + aid])) tags.set(id, cached["gn:" + aid]);
+        else missing.push(id);
       }
-      await Promise.all(Array.from({ length: Math.min(6, ids.length) }, () => worker()));
+      if (tags.size) progress(tags.size, ids.length);
+      try {
+        if (missing.length) {
+          const batches = [];
+          for (let i = 0; i < missing.length; i += 50) batches.push(missing.slice(i, i + 50));
+          let bIdx = 0;
+          await Promise.all(Array.from({ length: Math.min(6, batches.length) }, async () => {
+            while (bIdx < batches.length && !cancelled()) {
+              const batch = batches[bIdx++];
+              const rawIds = batch.map((u) => u.split(":")[2]);
+              let json = null;
+              if (Spicetify.CosmosAsync?.get) {
+                try {
+                  const res = await Spicetify.CosmosAsync.get(`https://api.spotify.com/v1/artists?ids=${rawIds.join(",")}`);
+                  if (res?.artists) json = res;
+                } catch {
+                }
+              }
+              if (!json) {
+                try {
+                  const tok = await token();
+                  const res = await fetch(`https://api.spotify.com/v1/artists?ids=${rawIds.join(",")}`, {
+                    headers: { Authorization: `Bearer ${tok}` }
+                  });
+                  if (res.ok) json = await res.json();
+                } catch {
+                }
+              }
+              for (const art of json?.artists || []) {
+                if (!art?.id) continue;
+                const u = "spotify:artist:" + art.id;
+                const g = Array.isArray(art.genres) ? art.genres.filter((x) => typeof x === "string" && x.trim()) : [];
+                tags.set(u, g);
+                fresh["gn:" + art.id] = g;
+                progress(tags.size, ids.length);
+              }
+            }
+          }));
+        }
+        const stillMissing = ids.filter((id) => !tags.has(id));
+        let cursor = 0;
+        await Promise.all(Array.from({ length: Math.min(10, stillMissing.length) }, async () => {
+          while (cursor < stillMissing.length && !cancelled()) {
+            const id = stillMissing[cursor++];
+            const genres = await adapter.getArtistGenres(id);
+            const list = Array.isArray(genres) ? genres : [];
+            tags.set(id, list);
+            fresh["gn:" + id.split(":")[2]] = list;
+            progress(tags.size, ids.length);
+          }
+        }));
+      } finally {
+        if (Object.keys(fresh).length) cachePut(fresh).catch(() => {
+        });
+      }
       return tracks.map((t) => ({
         ...t,
         genres: [...new Set(t.artistIds.flatMap((id) => tags.get(id) || []))],
         genresIncomplete: !t.artistIds.length || t.artistIds.length < t.artists.length || t.artistIds.some((id) => !tags.get(id)?.length)
       }));
     }
-    async function filterPlaylist(uri) {
+    async function queueTracks(uris, playFirst = false) {
+      if (!uris.length) throw Error("No tracks to queue");
+      const player = Platform.PlayerAPI;
+      const add = Spicetify.addToQueue?.bind(Spicetify) ?? player?.addToQueue?.bind(player);
+      const pending = uris.slice(playFirst ? 1 : 0);
+      if (pending.length && !add) throw Error("Queue API unavailable in this Spotify client");
+      if (playFirst) {
+        if (!player?.play) throw Error("Playback unavailable in this Spotify client");
+        await player.play({ uri: uris[0] });
+      }
+      for (let i = 0; i < pending.length; i += 100) {
+        try {
+          await add(pending.slice(i, i + 100).map((uri) => ({ uri })));
+        } catch {
+          throw Error("Queue update interrupted. Check the queue before trying again.");
+        }
+      }
+      return uris.length;
+    }
+    async function loadPlaylistTracksForTools(uri, opts = {}) {
       const ac = typeof AbortController === "function" ? new AbortController() : null;
       const cancelOpts = ac ? { onCancel: () => ac.abort() } : void 0;
       let snapshot, rows, tracks;
@@ -9113,36 +12924,165 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         snapshot = await playlists.read(uri, true, { allowReadOnly: true });
         checkAborted(ac?.signal);
         rows = snapshot.items.filter((t) => supported(t) && !t.isLocal && !t.is_local);
-        tracks = await describe(rows, (n, total) => WayfinderUI2.progress(uri, "Analyzing tracks", n + " / " + total, total ? n / total * 100 : null, cancelOpts), ac?.signal);
+        tracks = await describe(rows, (n, total) => WayfinderUI2.progress(uri, "Analyzing tracks", n + " / " + total, total ? n / total * 100 : null, cancelOpts), ac?.signal, opts);
       } catch (e) {
         if (isAbortError(e)) {
           WayfinderUI2.clear(uri);
           say("Cancelled");
-          return;
+          return null;
         }
         throw e;
       }
-      if (!tracks.length) throw Error("No supported tracks to filter");
       WayfinderUI2.clear(uri);
+      if (!tracks.length) throw Error("No supported tracks found");
       tracks.forEach((track, i) => {
         track.artistIds = (rows[i].artists || []).map((a) => a.uri || (/^[a-zA-Z0-9]{22}$/.test(a.id) ? "spotify:artist:" + a.id : null)).filter(Boolean);
       });
-      const choice = await WayfinderUI2.filterModal(snapshot, tracks, tagGenres);
+      const exclusionTracks = async (value) => {
+        const id = /^(?:spotify:playlist:|https:\/\/open\.spotify\.com\/playlist\/)([a-zA-Z0-9]{22})(?:\?.*)?$/.exec(value.trim())?.[1];
+        if (!id) throw Error("Paste a Spotify playlist link or URI");
+        const other = await playlists.read("spotify:playlist:" + id, false, { allowReadOnly: true });
+        return new Set(other.items.map((item) => item.uri));
+      };
+      const playTrack = async (trackUri) => {
+        try {
+          if (Spicetify.Player?.playUri) await Spicetify.Player.playUri(trackUri);
+          else await Platform.PlayerAPI.play({ uri: trackUri });
+        } catch {
+          say("Could not play this track");
+        }
+      };
+      return { snapshot: { ...snapshot, playTrack, exclusionTracks }, rows, tracks };
+    }
+    function makeEnricher() {
+      return (list, flags, onProg, isCancelled, onPartial) => {
+        const ac = typeof AbortController === "function" ? new AbortController() : null;
+        const poll = ac && isCancelled ? setInterval(() => {
+          if (isCancelled()) ac.abort();
+        }, 150) : null;
+        return enrichTrackStats(list, flags, onProg, ac?.signal, onPartial).finally(() => {
+          if (poll) clearInterval(poll);
+        });
+      };
+    }
+    async function sortOrShufflePlaylist(uri, metric = "playcount") {
+      const needsAudio = WayfinderSort3.needsFor(metric)?.needAudio === true;
+      const loaded = await loadPlaylistTracksForTools(uri, { skipAudioFetch: !needsAudio });
+      if (!loaded) return;
+      const { snapshot, tracks } = loaded;
+      const choice = await WayfinderUI2.sortModal(snapshot, tracks, makeEnricher(), metric);
       if (!choice) return;
-      const { rules, classified, existing, name } = choice;
+      const { destination, order, name, mode } = choice;
+      validateOrder(tracks, order);
+      if (destination === "existing") {
+        if (!snapshot.canEdit) throw Error("You do not have edit rights on this playlist");
+        let next = 0;
+        const target = snapshot.items.map((item) => supported(item) && !item.isLocal && !item.is_local ? tracks[order[next++]] : item);
+        if (!await playlists.applyConfirmed(uri, snapshot, target)) return;
+        say(`${mode === "shuffle" ? "Shuffled" : "Sorted"} ${tracks.length} tracks in place \xB7 Date added preserved`);
+        syncBarAndHub();
+        refreshOpenHub();
+      } else if (destination === "queue") {
+        const n = await queueTracks(order.map((i) => tracks[i].uri), false);
+        say(`Added ${n} tracks to Queue`);
+      } else {
+        WayfinderUI2.progress(uri, "Creating playlist copy", name);
+        const copy = await createPlaylist([uri], name, order.map((i) => tracks[i].uri));
+        WayfinderUI2.clear(uri);
+        Platform.History.push(URI.fromString(copy).toURLPath(true));
+        say(`Created "${name}" \xB7 ${tracks.length} tracks`);
+      }
+    }
+    async function quickShuffleAndPlay(uri, shuffleMode = "artist") {
+      const loaded = await loadPlaylistTracksForTools(uri, { skipAudioFetch: shuffleMode !== "vibe_flow" });
+      if (!loaded) return;
+      const { tracks } = loaded;
+      const order = WayfinderSort3.smartShuffle(tracks, { mode: shuffleMode, Core });
+      const n = await queueTracks(order.map((i) => tracks[i].uri), true);
+      say(`${shuffleMode === "vibe_flow" ? "Vibe & Flow" : "Smart"} Shuffle playing \xB7 ${n} tracks queued`);
+    }
+    async function dedupePlaylist(uri) {
+      const loaded = await loadPlaylistTracksForTools(uri, { skipAudioFetch: true });
+      if (!loaded) return;
+      const { snapshot, tracks } = loaded;
+      const choice = await WayfinderUI2.dedupeModal(snapshot, tracks, makeEnricher());
+      if (!choice) return;
+      const { destination, keep, remove, name } = choice;
+      if (!remove.length) return say("No duplicates to remove");
+      if (destination === "existing") {
+        if (!snapshot.canEdit) throw Error("You do not have edit rights on this playlist");
+        if (!await WayfinderUI2.reviewRemoval(snapshot, remove)) return;
+        WayfinderUI2.progress(uri, "Removing duplicates", `Removing ${remove.length} tracks\u2026`);
+        await WayfinderFilter3.removeVerified(uri, snapshot, remove, playlists, Platform.PlaylistAPI);
+        WayfinderUI2.clear(uri);
+        playlists.forgetOrder(uri);
+        say(`Removed ${remove.length} duplicate${remove.length === 1 ? "" : "s"} \xB7 ${keep.length} tracks kept with Date added preserved`);
+        syncBarAndHub();
+        refreshOpenHub();
+      } else {
+        const archive = destination === "archive";
+        WayfinderUI2.progress(uri, archive ? "Archiving selected tracks" : "Creating clean copy", name);
+        const copy = await createPlaylist([uri], name, (archive ? remove : keep).map((t) => t.uri));
+        WayfinderUI2.clear(uri);
+        Platform.History.push(URI.fromString(copy).toURLPath(true));
+        say(archive ? `Archived ${remove.length} tracks \xB7 Original unchanged` : `Clean copy verified \xB7 ${keep.length} tracks (${remove.length} duplicates removed)`);
+      }
+    }
+    async function filterPlaylist(uri, kind = "custom", preset = "") {
+      const loaded = await loadPlaylistTracksForTools(uri, { skipAudioFetch: kind !== "vibe" });
+      if (!loaded) return;
+      const { snapshot, tracks } = loaded;
+      let choice;
+      if (kind === "genre") choice = await WayfinderUI2.genreFilterModal(snapshot, tracks, tagGenres);
+      else if (kind === "vibe") choice = await WayfinderUI2.vibeFilterModal(snapshot, tracks);
+      else {
+        if (preset === "only" || preset === "exclude") await enrichTrackStats(tracks, { needLiked: true });
+        choice = await WayfinderUI2.customFilterModal(snapshot, tracks, makeEnricher(), preset);
+      }
+      if (!choice) return;
+      const { rules, classified, existing, destination, name, sortMetric, sortDir } = choice;
       const { keep, remove, unknown } = WayfinderFilter3.evaluate(classified, rules);
       const unverified = new Set(unknown.map((t) => t.uid));
-      const matches = keep.filter((t) => !unverified.has(t.uid));
+      let matches = keep.filter((t) => !unverified.has(t.uid));
       if (!matches.length) throw Error("No confirmed matches");
+      if (sortMetric && sortMetric !== "original") {
+        const needs = WayfinderSort3.needsFor(sortMetric);
+        if (needs) {
+          WayfinderUI2.progress(uri, "Loading sort data", snapshot.name);
+          try {
+            await enrichTrackStats(matches, needs);
+          } finally {
+            WayfinderUI2.clear(uri);
+          }
+        }
+        const { order, missingCount } = WayfinderSort3.sortOrder(matches, { metric: sortMetric, direction: sortDir });
+        if (missingCount === matches.length) throw Error("No data for this sort. Choose another metric.");
+        matches = order.map((i) => matches[i]);
+      }
       if (existing) {
         if (!snapshot.canEdit || !remove.length) throw Error("No editable selection");
+        if (!await WayfinderUI2.reviewRemoval(snapshot, remove, sortMetric !== "original")) return;
         WayfinderUI2.progress(uri, "Filtering playlist", "Verifying entries\u2026");
-        await WayfinderFilter3.removeVerified(uri, snapshot, remove, playlists, Platform.PlaylistAPI);
+        const after = await WayfinderFilter3.removeVerified(uri, snapshot, remove, playlists, Platform.PlaylistAPI);
+        WayfinderUI2.clear(uri);
         playlists.forgetOrder(uri);
+        if (sortMetric && sortMetric !== "original") {
+          const byUid = new Map(matches.map((t, i) => [t.uid, i]));
+          const keptItems = after.items.filter((it) => byUid.has(it.uid)).sort((a, b) => byUid.get(a.uid) - byUid.get(b.uid));
+          let next = 0;
+          const target = after.items.map((it) => byUid.has(it.uid) ? keptItems[next++] : it);
+          if (!await playlists.applyConfirmed(uri, after, target)) return;
+        }
         say("Removed " + remove.length + " tracks \xB7 Remaining order verified");
+        syncBarAndHub();
+        refreshOpenHub();
+      } else if (destination === "queue") {
+        const n = await queueTracks(matches.map((t) => t.uri), false);
+        say(`Added ${n} filtered tracks to Queue`);
       } else {
         WayfinderUI2.progress(uri, "Creating filtered copy", name);
         const copy = await createPlaylist([uri], name, matches.map((t) => t.uri));
+        WayfinderUI2.clear(uri);
         Platform.History.push(URI.fromString(copy).toURLPath(true));
         say("Filtered copy verified \xB7 " + matches.length + " tracks");
       }
@@ -9334,11 +13274,11 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       if (!hasMixingApi())
         throw Error("This Spotify client does not expose the Mix editor.");
       const read = async () => {
-        const snapshot = await playlists.read(uri);
+        const snapshot = await playlists.read(uri, true);
         if (!snapshot.customMix) throw Error("Enable Mix on a playlist you own with editable transitions.");
         return snapshot.items;
       };
-      if (autoApply && !notify) await new Promise((resolve) => setTimeout(resolve, 350));
+      if (autoApply && !notify) await new Promise((resolve) => setTimeout(resolve, 250));
       const items = await read();
       const supportedItems = items.filter(supported);
       const lyrKeys = [...new Set(supportedItems.map((it) => "lyr:" + it.uri.split(":")[2]))];
@@ -9357,7 +13297,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       const ids = Object.keys(styles).map(Number);
       const limited = (e) => Number(e?.status ?? e?.code) === 429;
       const [described, lyrStored, maxLen, styleRes] = await Promise.all([
-        Array.isArray(audioTracks) && audioTracks.length ? Promise.resolve(audioTracks) : describe(supportedItems).catch(() => []),
+        Array.isArray(audioTracks) && audioTracks.length ? Promise.resolve(audioTracks) : describe(supportedItems, null, null, { skipAudioFetch: true }).catch(() => []),
         cacheGet(lyrKeys).catch(() => ({})),
         api.getMaxTransitionLength?.().catch((e) => {
           if (limited(e)) throw e;
@@ -9400,7 +13340,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
           try {
             const data = await Promise.race([
               Spicetify.CosmosAsync.get("https://spclient.wg.spotify.com/color-lyrics/v2/track/" + tid + path + "?format=json&vocalRemoval=false"),
-              new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))
+              new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 3500))
             ]);
             if ([401, 403, 429].includes(Number(data?.code ?? data?.status))) lyricCooldown = true;
             timing = T.intervals(data?.lyrics, t.duration?.milliseconds);
@@ -9443,7 +13383,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
             let current;
             let A = null, B = null;
             try {
-              const guardRpc = (p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))]);
+              const guardRpc = (p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 4500))]);
               if (await guardRpc(api.getCustomTransitionForTrackPair(uri, a.uri, b.uri, ctx))) {
                 stats.custom++;
                 scan.update(++done, totalPairs, rows.length);
@@ -9477,7 +13417,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
               try {
                 const pair = await Promise.race([
                   api.getAutoTransitionCandidatesForTrackPair(a.uri, b.uri, ctx),
-                  new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))
+                  new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 4500))
                 ]);
                 if (pair?.autoTransition) choices.push(pair.autoTransition);
                 if (pair?.beatmatchedCandidate && pair.beatmatchOverrideAllowed !== false) choices.push(pair.beatmatchedCandidate);
@@ -9511,7 +13451,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
             scan.update(++done, totalPairs, rows.length);
           }
         };
-        await Promise.all(Array.from({ length: Math.min(8, totalPairs) }, () => worker()));
+        await Promise.all(Array.from({ length: Math.min(16, totalPairs) }, () => worker()));
         if (rateLimitErr) throw rateLimitErr;
         if (scan.cancelled()) return 0;
       } finally {
@@ -9535,17 +13475,7 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         savedTotal += count;
         return count;
       };
-      if (autoApply) {
-        const proposedRows = rows.filter((r) => r.suggested).map((r) => ({ ...r, transition: r.suggested }));
-        const safeBatch = [];
-        for (const row of proposedRows) {
-          const prev = safeBatch.at(-1);
-          if (!prev || prev.index + 1 !== row.index || !T.collision([prev, row])) safeBatch.push(row);
-        }
-        if (!safeBatch.length) {
-          if (notify) say("All transitions already look clean.");
-          return 0;
-        }
+      const saveBatchFast = async (batch, label) => {
         const saveAc = typeof AbortController === "function" ? new AbortController() : null;
         const saveCancelOpts = saveAc ? { onCancel: () => saveAc.abort() } : void 0;
         const saveStart = Date.now();
@@ -9557,16 +13487,29 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
           return `${doneCount} / ${totalCount} \xB7 ${eta}${skippedSuffix}`;
         };
         try {
-          WayfinderUI2.progress(uri, "Applying DJ transitions", `0 / ${safeBatch.length}`, 0, saveCancelOpts);
+          WayfinderUI2.progress(uri, label, `0 / ${batch.length}`, 0, saveCancelOpts);
           await onSave(
-            safeBatch,
-            (n, total, info) => WayfinderUI2.progress(uri, "Applying DJ transitions", formatEta(n, total, info), total ? Math.round(n / total * 100) : null, saveCancelOpts),
-            { fast: true, signal: saveAc?.signal }
+            batch,
+            (n, total, info) => WayfinderUI2.progress(uri, label, formatEta(n, total, info), total ? Math.round(n / total * 100) : null, saveCancelOpts),
+            { fast: batch.length > 1, signal: saveAc?.signal }
           );
         } finally {
           WayfinderUI2.clear(uri);
-          log("auto-tune save", { saved: savedTotal, total: safeBatch.length, ms: Date.now() - saveStart });
+          log("tune save", { saved: savedTotal, total: batch.length, ms: Date.now() - saveStart });
         }
+      };
+      if (autoApply) {
+        const proposedRows = rows.filter((r) => r.suggested).map((r) => ({ ...r, transition: r.suggested }));
+        const safeBatch = [];
+        for (const row of proposedRows) {
+          const prev = safeBatch.at(-1);
+          if (!prev || prev.index + 1 !== row.index || !T.collision([prev, row])) safeBatch.push(row);
+        }
+        if (!safeBatch.length) {
+          if (notify) say("All transitions already look clean.");
+          return 0;
+        }
+        await saveBatchFast(safeBatch, "Applying DJ transitions");
         if (notify && savedTotal > 0) {
           say(`Auto-tuned ${savedTotal} transition${savedTotal === 1 ? "" : "s"}. Playlist order unchanged.`);
         }
@@ -9574,10 +13517,10 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       }
       const selected = await WayfinderUI2.tune(rows, stats, api, uri, onSave);
       if (selected?.length) {
-        await onSave(selected, (n, total) => WayfinderUI2.progress(uri, "Saving transitions", n + " / " + total, total ? n / total * 100 : null));
+        await saveBatchFast(selected, "Saving transitions");
       }
       if (savedTotal > 0) {
-        say(`Verified ${savedTotal} custom transition${savedTotal === 1 ? "" : "s"}. Playlist order unchanged.`);
+        say(`Saved ${savedTotal} custom transition${savedTotal === 1 ? "" : "s"}. Playlist order unchanged.`);
       }
       return savedTotal;
     }
@@ -9588,18 +13531,14 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
       loadTray,
       start,
       filterPlaylist,
+      sortOrShufflePlaylist,
+      dedupePlaylist,
       tuneTransitions,
       openCrawler,
       addToTray
     });
     Spicetify.SVGIcons["wayfinder"] = '<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><circle cx="1.8" cy="10" r="1.15"/><path d="M3 10h1V7a.8.8 0 0 1 1.6 0v5a.8.8 0 0 0 1.6 0V4a.8.8 0 0 1 1.6 0v7a.8.8 0 0 0 1.6 0V7a.8.8 0 0 1 1.6 0v2l2.5-3.5"/></g><path fill="currentColor" d="M12.3 4.8 16 3.6 15.2 7Z"/>';
     const { Item, SubMenu } = Spicetify.ContextMenu;
-    const filterAction = () => new Item(
-      "Filter playlist",
-      ([uri]) => playlists.run(uri, () => filterPlaylist(uri)),
-      (uris) => uris.length === 1 && URI.isPlaylistV1OrV2(uris[0]),
-      "wayfinder"
-    );
     new SubMenu("Wayfinder", [
       new Item("Mix existing playlist", ([uri]) => start(uri, true), ([uri]) => URI.isPlaylistV1OrV2(uri)),
       new Item("Create mixed copy", ([uri]) => start(uri), ([uri]) => URI.isPlaylistV1OrV2(uri)),
@@ -9608,6 +13547,13 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         ([uri]) => playlists.run(uri, () => playlists.restore(uri)),
         ([uri]) => URI.isPlaylistV1OrV2(uri) && playlists.canUndo(uri)
       ),
+      new Item("Sort & Smart Shuffle", ([uri]) => playlists.run(uri, () => sortOrShufflePlaylist(uri)), ([uri]) => URI.isPlaylistV1OrV2(uri)),
+      new Item("Shuffle & Play (Smart)", ([uri]) => playlists.run(uri, () => quickShuffleAndPlay(uri, "artist")), ([uri]) => URI.isPlaylistV1OrV2(uri)),
+      new Item("Shuffle & Play (Vibe & Flow)", ([uri]) => playlists.run(uri, () => quickShuffleAndPlay(uri, "vibe_flow")), ([uri]) => URI.isPlaylistV1OrV2(uri)),
+      new Item("Duplicate Tracks Manager", ([uri]) => playlists.run(uri, () => dedupePlaylist(uri)), ([uri]) => URI.isPlaylistV1OrV2(uri)),
+      new Item("Genre Filter", ([uri]) => playlists.run(uri, () => filterPlaylist(uri, "genre")), ([uri]) => URI.isPlaylistV1OrV2(uri)),
+      new Item("Vibe Filter", ([uri]) => playlists.run(uri, () => filterPlaylist(uri, "vibe")), ([uri]) => URI.isPlaylistV1OrV2(uri)),
+      new Item("Custom Filter", ([uri]) => playlists.run(uri, () => filterPlaylist(uri, "custom")), ([uri]) => URI.isPlaylistV1OrV2(uri)),
       new Item("Find matching tracks", (uris) => openCrawler(uris)),
       new Item("Add to seed tray", (uris) => addToTray(uris)),
       new Item("Open seed tray", () => openCrawler([])),
@@ -9625,13 +13571,11 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
         label,
         ([uri]) => playlists.run(uri, () => playlists.recover(uri, i === 1)),
         ([uri]) => URI.isPlaylistV1OrV2(uri) && playlists.canResume(uri)
-      )),
-      filterAction()
+      ))
     ], (uris) => uris.length >= 1 && uris.every((u) => !!seedTypeFromUri(u)), false, "wayfinder").register();
-    filterAction().register?.();
     if (Spicetify.Topbar?.Button)
       new Spicetify.Topbar.Button("Wayfinder Hub", "wayfinder", () => openHub(activePlaylistUri() ? "order" : "discover"));
-    window.Wayfinder = { run: start, crawl: openCrawler, openHub, loadTracks, core: Core, crawler: WayfinderCrawler2, presets: Core.ARC_PRESETS };
+    window.Wayfinder = { run: start, crawl: openCrawler, openHub, loadTracks, core: Core, crawler: WayfinderCrawler2, sort: WayfinderSort3, dedupe: WayfinderDedupe3, filter: WayfinderFilter3, presets: Core.ARC_PRESETS };
     log("loaded");
   }
 
@@ -9878,7 +13822,9 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
   var WayfinderUI = createUI({
     Core: import_core2.default,
     Filter: import_filter2.default,
-    Transitions: import_transitions2.default
+    Transitions: import_transitions2.default,
+    Sort: import_sort2.default,
+    Dedupe: import_dedupe2.default
   });
   var WayfinderPlaylist = createPlaylistManager(WayfinderUI);
   initExtension({
@@ -9887,6 +13833,8 @@ dialog.wayfinder-confirm.wayfinder-tune{width:min(600px,calc(100vw - 28px))}
     WayfinderCrawlerAdapter: import_crawler_adapter.default,
     WayfinderTransitions: import_transitions2.default,
     WayfinderFilter: import_filter2.default,
+    WayfinderSort: import_sort2.default,
+    WayfinderDedupe: import_dedupe2.default,
     WayfinderUI,
     WayfinderPlaylist
   });

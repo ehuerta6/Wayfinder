@@ -189,3 +189,73 @@ test("crawlerPreviewModal shows match explanations, lets users uncheck tracks, a
     expect(await p2).toEqual({ action: "balanced" });
   });
 });
+
+const sourceList = { name: "Test", canEdit: true };
+const studioRows = ["Alpha", "Alpha", "Alpha (Remix)", "Beta"].map((title, i) => ({
+  title, artists: ["Artist"], uid: String(i), uri: "spotify:track:" + (i || 1),
+  durationMs: 180000, bpm: 152, energy: i === 3 ? null : 0.88,
+  valence: 0.75, danceability: 0.75, acousticness: 0.04, playcount: i + 1
+}));
+const button = (label) => [...document.querySelectorAll("button")].find((b) => b.textContent.startsWith(label));
+
+test("duplicate manager preselects only exact copies and swaps the kept occurrence", async () => {
+  await withDom(async () => {
+    const ui = createUI();
+    const pending = ui.dedupeModal(sourceList, studioRows);
+    expect(button("Remove Selected").textContent).toContain("(1)");
+    button("Possible Duplicates").click();
+    expect(button("Remove Selected").disabled).toBe(true);
+    button("Exact Duplicates").click();
+    button("Keep ⇄").click();
+    button("Remove Selected").click();
+    const choice = await pending;
+    expect(choice.remove.map((r) => r.uid)).toEqual(["1"]);
+    const confirmation = ui.reviewRemoval(sourceList, choice.remove);
+    button("Cancel").click();
+    expect(await confirmation).toBe(false);
+  });
+});
+
+test("vibe mixer keeps its allocation when inspecting the tracklist and protects unknowns", async () => {
+  await withDom(async () => {
+    const pending = createUI().vibeFilterModal(sourceList, studioRows);
+    expect(document.querySelectorAll(".wf-vf-card")).toHaveLength(9);
+    document.querySelector(".wf-vf-card").click();
+    button("Mixer").click();
+    const slider = document.querySelector("input[type=range]");
+    slider.value = "100";
+    slider.dispatchEvent(new window.Event("input"));
+    button("Tracklist").click();
+    button("Create New Playlist").click();
+    const choice = await pending;
+    expect(Object.values(choice.rules.vibeMixer)).toEqual([100]);
+    expect(choice.unknown.map((r) => r.uid)).toEqual(["3"]);
+    expect(choice.remove).toHaveLength(0);
+  });
+});
+
+test("custom tracklist excludes one occurrence and genre filter cancels cleanly", async () => {
+  await withDom(async () => {
+    const ui = createUI();
+    const pending = ui.customFilterModal(sourceList, studioRows);
+    button("TRACKLIST").click();
+    document.querySelector('[aria-label="Exclude Alpha"]').click();
+    button("Create New Playlist").click();
+    expect((await pending).remove.map((r) => r.uid)).toEqual(["0"]);
+    const genre = ui.genreFilterModal(sourceList, studioRows);
+    document.querySelector("dialog").close();
+    expect(await genre).toBeNull();
+  });
+});
+
+test("smart shuffle queues a complete permutation from read-only playlists", async () => {
+  await withDom(async () => {
+    const pending = createUI().sortModal({ ...sourceList, canEdit: false }, studioRows);
+    button("Smart Shuffle").click();
+    expect(button("Shuffle In Place").disabled).toBe(true);
+    button("Add to Queue").click();
+    const result = await pending;
+    expect(result.destination).toBe("queue");
+    expect(result.order.toSorted()).toEqual([0, 1, 2, 3]);
+  });
+});

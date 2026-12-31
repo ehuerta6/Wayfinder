@@ -20,3 +20,13 @@ Episodes, local files and unclassified tracks stay on the original playlist. Way
 **Undo last reorder cannot restore removed tracks.** Spotify may change transitions between songs that become neighbors after removal. If you might want the full list later, choose **New playlist**.
 
 [User guide](guide.md) · [Sort by release year](mixing.md#sort-by-release-year)
+
+## Advanced Filters
+
+Open **Order → Advanced Filters** or use the Wayfinder playlist menu.
+
+- **Genre Filter** uses artist tags. Left-click to include a genre and right-click to exclude it.
+- **Vibe Filter** offers nine estimated moods. Select several in **Grid** or set relative weights and an optional track limit in **Mixer**. Broad, Balanced and Strict use minimum match scores of 40%, 60% and 80%. Missing energy or valence leaves a track unclassified. Review the result in **Tracklist**.
+- **Custom Filter** combines keywords, versions, release types, language, library status, dates, audio ranges and Camelot keys. Load stats to check likes and followed artists. Save keyword groups locally or paste a playlist link to exclude its tracks. Use **×** in **Tracklist** to exclude a single occurrence. Click artwork to play a track in Spotify.
+
+Queue and copy actions use confirmed matches. **Modify Current** lists the entries you would permanently remove. Cancel to leave the playlist unchanged. If you chose a sort, Wayfinder verifies removals before reordering the remaining matches. If sorting stops, the removals still stand. Check Spotify’s Custom order before retrying.

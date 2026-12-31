@@ -10,6 +10,12 @@
 
 [Preview a mix](mixing.md) in the **Order** tab. **Create mixed copy** leaves your original playlist intact. To change the order everyone sees, you need edit access.
 
+## Sort, shuffle and review duplicates
+
+Open a playlist and choose **Order** in the Wayfinder panel. **Sort By** opens a preview with direction controls. **Shuffle** lets you choose artist spacing or **Vibe & Flow** and reroll before saving. Use **Add to Queue**, **Create Copy** or the in-place action. In-place changes require edit access, preserve dates and contributors, and support **Undo last reorder**. **Earliest Release in Playlist** compares releases in the current playlist only.
+
+Choose **Quick Filters → Remove Duplicates…** to compare copies. **Exact Duplicates** preselects extra occurrences of the same Spotify track. **Possible Duplicates** starts unchecked. Use **Keep ⇄** to change the preferred copy, then check the individual entries to remove. **More…** exports the selection or archives it in a separate playlist. Archiving leaves the original untouched. Review the removal list before confirming. Undo cannot restore removed entries.
+
 ## Filter a playlist
 
 [Filter tracks](filtering.md) by vibe, artist genre, BPM, energy or year. Review the matches before deciding which tracks to keep. Removing tracks from the current playlist is permanent in Wayfinder.

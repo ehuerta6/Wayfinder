@@ -784,6 +784,39 @@ function buildWayfinderCore() {
     pop_vocal: "Pop / Vocal",
     balanced: "Balanced"
   };
+  function filterVibeScores(f) {
+      if (!Number.isFinite(f.energy) || !Number.isFinite(f.valence)) return null;
+      const getMatch = (val, ideal, weight) => Math.max(0, 1 - Math.abs(val - ideal)) * weight;
+
+      const nE = f.energy;
+      const nD = (f.danceability || 0);
+      const nA = (f.acousticness || 0);
+      const nI = (f.instrumentalness || 0);
+      const nV = (f.valence || 0);
+      const nS = (f.speechiness || 0);
+      const tRaw = f.bpm || 120;
+      const nT = Math.max(0, Math.min(1, (tRaw - 60) / 120));
+
+      const scores = {
+          workout: (getMatch(nE, 0.9, 0.45) + getMatch(nT, 0.8, 0.25) + getMatch(nD, 0.7, 0.2) + getMatch(nA, 0.0, 0.1)) * (nE > 0.65 && nD > 0.4 && nA < 0.25 ? 1 : 0.1),
+          party: (getMatch(nV, 0.8, 0.3) + getMatch(nE, 0.8, 0.3) + getMatch(nD, 0.8, 0.3) + getMatch(nA, 0.0, 0.1)) * (nE > 0.55 && nD > 0.60 && nA < 0.30 ? 1 : 0.1),
+          focus: (getMatch(nI, 0.8, 0.5) + getMatch(nA, 0.7, 0.3) + getMatch(nE, 0.2, 0.2)) * (nE < 0.55 && nS < 0.15 && (nI > 0.3 || (nA > 0.8 && nE < 0.25)) ? 1 : 0.1),
+          chill: (getMatch(nA, 0.7, 0.4) + getMatch(nE, 0.3, 0.3) + getMatch(nV, 0.5, 0.2) + getMatch(nD, 0.4, 0.1)) * (nE < 0.65 && nD < 0.85 && tRaw < 160 ? 1 : 0.1),
+          drive: (getMatch(nE, 0.55, 0.3) + getMatch(nD, 0.6, 0.3) + getMatch(nV, 0.4, 0.2) + getMatch(nA, 0.1, 0.2)) * (nE >= 0.3 && nE < 0.8 && nD <= 0.75 && nV <= 0.55 ? 1 : 0.1),
+          morning: (getMatch(nA, 0.6, 0.3) + getMatch(nV, 0.7, 0.3) + getMatch(nE, 0.4, 0.3) + getMatch(nD, 0.5, 0.1)) * (nE < 0.65 && nV > 0.45 && nS < 0.15 ? 1 : 0.1),
+          gaming: (getMatch(nE, 0.85, 0.35) + getMatch(nI, 0.5, 0.25) + getMatch(nT, 0.7, 0.2) + getMatch(nV, 0.3, 0.2)) * (nE > 0.65 && nA < 0.25 && nV < 0.75 ? 1 : 0.1),
+          rainy: (getMatch(nV, 0.2, 0.4) + getMatch(nA, 0.8, 0.3) + getMatch(nE, 0.2, 0.3)) * (nE < 0.55 && nV < 0.55 && nD < 0.65 ? 1 : 0.1),
+          pregame: (getMatch(nE, 0.85, 0.35) + getMatch(nV, 0.65, 0.25) + getMatch(nD, 0.7, 0.2) + getMatch(nT, 0.7, 0.15) + getMatch(nA, 0.0, 0.05)) * (nE > 0.65 && nD > 0.45 && nA < 0.25 ? 1 : 0.1)
+      };
+
+      const validScores = {};
+      for (const [vibe, score] of Object.entries(scores)) {
+          if (score >= 0.4) {
+              validScores[vibe] = score;
+          }
+      }
+      return validScores;
+  }
   function classifyTrackVibe(t) {
     const x = {
       bpm: validBpm(t.bpm) ? t.bpm : null,
@@ -3009,6 +3042,7 @@ function buildWayfinderCore() {
     ARC_PRESETS,
     VIBE_ARCHETYPES,
     classifyTrackVibe,
+    filterVibeScores,
     analyzePlaylist,
     baseTitle,
     clusterPockets,

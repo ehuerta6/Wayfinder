@@ -124,7 +124,7 @@ export function createConfirmModal(WayfinderCore) {
       const vibeBox = document.createElement("input");
       vibeBox.type = "checkbox";
       vibeBox.checked = !!current.groupByVibe;
-      vibeBox.style.cssText = "width:18px;height:18px;accent-color:#65dcff;cursor:pointer";
+      vibeBox.style.cssText = "width:18px;height:18px;accent-color:var(--wayfinder-accent);cursor:pointer";
       vibeField.append(vibeBox);
       const preview = element("div");
       const status = element("small", "", "wayfinder-status");

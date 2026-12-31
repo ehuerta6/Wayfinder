@@ -147,7 +147,7 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
     try {
       const failedIds = [];
       let nextIdx = 0;
-      const workers = Array.from({ length: Math.min(8, toFetch.length) }, async () => {
+      const workers = Array.from({ length: Math.min(16, toFetch.length) }, async () => {
         while (nextIdx < toFetch.length) {
           checkAborted(signal);
           const id = toFetch[nextIdx++];
@@ -253,18 +253,39 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
       throw Error("could not load the entire playlist");
     return describe(contents.items.filter(supported), progress, signal);
   }
-  async function describe(items, progress, signal) {
+  async function describe(items, progress, signal, opts = {}) {
     checkAborted(signal);
     const ids = [...new Set(items.map((it) => it.uri.split(":")[2]))];
     const v2Keys = ids.map((id) => "v2:" + id);
-    const [{ features: f, failed, total }, v2Cached] = await Promise.all([
-      audioFeatures(ids, progress, signal),
-      cacheGet(v2Keys).catch(() => ({}))
-    ]);
-    checkAborted(signal);
-    if (total >= 5 && failed / total > 0.3) {
-      say(`warning: audio features unavailable for ${failed}/${total} tracks (using available metadata)`);
+    let f = Object.create(null);
+    let failed = 0;
+    let total = ids.length;
+    let v2Cached = {};
+    if (opts.skipAudioFetch) {
+      const [rawAudio, v2Res] = await Promise.all([
+        cacheGet(ids).catch(() => ({})),
+        cacheGet(v2Keys).catch(() => ({}))
+      ]);
+      v2Cached = v2Res || {};
+      for (const id of ids) {
+        const valid = validatedAudio(rawAudio?.[id], id);
+        if (valid) f[id] = valid;
+      }
+      progress?.(ids.length, ids.length);
+    } else {
+      const [afRes, v2Res] = await Promise.all([
+        audioFeatures(ids, progress, signal),
+        cacheGet(v2Keys).catch(() => ({}))
+      ]);
+      f = afRes.features;
+      failed = afRes.failed;
+      total = afRes.total;
+      v2Cached = v2Res || {};
+      if (total >= 5 && failed / total > 0.3) {
+        say(`warning: audio features unavailable for ${failed}/${total} tracks (using available metadata)`);
+      }
     }
+    checkAborted(signal);
     const v2Fresh = {};
     const described = items.map((it) => {
       const tid = it.uri.split(":")[2];
@@ -302,6 +323,18 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
         artists: (it.artists || []).map((x) => x.name),
         artistIds: (it.artists || []).map((x) => x.uri || x.id || x.name).filter(Boolean),
         album: it.album?.uri || it.album?.name || "",
+        albumName: it.album?.name || "",
+        isrc: it.isrc || it.external_ids?.isrc || null,
+        albumTrackCount: it.album?.totalTracks ?? it.album?.total_tracks,
+        albumType: String(it.album?.albumType || it.album?.type || "").toLowerCase(),
+        albumImage: it.album?.images?.[0]?.url || it.images?.[0]?.url || "",
+        releaseDate: it.release?.isoString || it.album?.releaseDate?.isoString || null,
+        addedAt: it.addedAt || null,
+        addedBy: it.addedBy?.displayName || it.addedBy?.username || it.addedBy?.uri || null,
+        unavailable: [it.isPlayable, it.is_playable, it.playability?.playable].includes(false),
+        explicit: it.isExplicit ?? it.explicit ?? null,
+        popularity: Number.isFinite(it.popularity) ? it.popularity : null,
+        playcount: it.playcount != null && it.playcount !== "" && Number.isFinite(Number(it.playcount)) ? Number(it.playcount) : null,
         durationMs,
         year: rawYear ?? effV2.year ?? null,
         cam: camV2 || camV1,
@@ -330,6 +363,438 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
     }
     return described;
   }
+  function rgbToHsl(r, g, b) {
+    const rn = r / 255, gn = g / 255, bn = b / 255;
+    const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn);
+    const l = (max + min) / 2;
+    let h = 0, s = 0;
+    if (max !== min) {
+      const d = max - min;
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+      else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+      else h = ((rn - gn) / d + 4) / 6;
+    }
+    const hex = "#" + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+    return { h, s, l, hex };
+  }
+  function extractImageColor(url) {
+    if (!url || typeof Image === "undefined" || typeof document === "undefined") return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      const timer = setTimeout(() => resolve(null), 4e3);
+      img.onload = () => {
+        clearTimeout(timer);
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = 16;
+          canvas.height = 16;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return resolve(null);
+          ctx.drawImage(img, 0, 0, 16, 16);
+          const data = ctx.getImageData(0, 0, 16, 16).data;
+          let rSum = 0, gSum = 0, bSum = 0, wSum = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
+            if (a < 128) continue;
+            const sat = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
+            const w = 0.25 + sat * 1.5;
+            rSum += r * w;
+            gSum += g * w;
+            bSum += b * w;
+            wSum += w;
+          }
+          resolve(wSum > 0 ? rgbToHsl(rSum / wSum, gSum / wSum, bSum / wSum) : null);
+        } catch {
+          resolve(null);
+        }
+      };
+      img.onerror = () => {
+        clearTimeout(timer);
+        resolve(null);
+      };
+      img.src = url;
+    });
+  }
+  async function fetchWebApiJson(url, signal) {
+    checkAborted(signal);
+    if (typeof Spicetify.CosmosAsync?.get === "function") {
+      try {
+        const res = await Promise.race([
+          Spicetify.CosmosAsync.get(url),
+          new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 1e4))
+        ]);
+        if (res && typeof res === "object" && !res.error) return res;
+      } catch (e) {
+        if (signal?.aborted || isAbortError(e)) throw abortError();
+      }
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      checkAborted(signal);
+      const tok = await token(attempt > 0);
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${tok}` },
+        signal: buildFetchSignal(signal, 1e4)
+      });
+      if (res.status === 401 && attempt === 0) continue;
+      if (res.ok) return res.json();
+      return null;
+    }
+    return null;
+  }
+  async function enrichTrackStats(tracks, opts = {}, progress, signal, onPartial) {
+    checkAborted(signal);
+    const {
+      needPlaycount = false,
+      needPopularity = false,
+      needMonthlyListeners = false,
+      needAlbumColor = false,
+      needReleaseDate = false,
+      needTrueReleaseDate = false,
+      needFollowed = false,
+      needLiked = false,
+      needAudio = false
+    } = opts;
+    const fresh = Object.create(null);
+    const tids = [...new Set(tracks.map((t) => t.uri?.split(":")[2]).filter(Boolean))];
+    let progDone = 0;
+    let progTotal = 0;
+    const addProgTotal = (n) => {
+      if (n > 0) {
+        progTotal += n;
+        if (!signal?.aborted) progress?.(progDone, progTotal);
+      }
+    };
+    const bumpProg = (n = 1) => {
+      if (n > 0) {
+        progDone += n;
+        if (!signal?.aborted) progress?.(Math.min(progDone, progTotal), Math.max(progTotal, progDone));
+      }
+    };
+    const tasks = [];
+    if ((needLiked || needFollowed) && typeof Platform.LibraryAPI?.contains === "function") {
+      tasks.push((async () => {
+        const uris = [...new Set(tracks.flatMap((t) => [
+          ...(needLiked ? [t.uri] : []),
+          ...(needFollowed ? (t.artistIds || []).filter((id) => id.startsWith("spotify:artist:")) : [])
+        ]))];
+        const batches = [];
+        for (let i = 0; i < uris.length; i += 50) batches.push(uris.slice(i, i + 50));
+        addProgTotal(batches.length);
+        const likedMap = new Map();
+        let bIdx = 0;
+        const workers = Array.from({ length: Math.min(8, batches.length) }, async () => {
+          while (bIdx < batches.length) {
+            checkAborted(signal);
+            const batch = batches[bIdx++];
+            try {
+              const flags = await Platform.LibraryAPI.contains(...batch);
+              if (Array.isArray(flags)) batch.forEach((u, idx) => { if (typeof flags[idx] === "boolean") likedMap.set(u, flags[idx]); });
+            } catch (e) {
+              if (signal?.aborted || isAbortError(e)) throw abortError();
+            }
+            bumpProg(1);
+          }
+        });
+        await Promise.all(workers);
+        for (const t of tracks) {
+          if (needFollowed) t.followed = (t.artistIds || []).map((id) => likedMap.get(id));
+          if (likedMap.has(t.uri)) t.isLiked = likedMap.get(t.uri);
+        }
+        if (!signal?.aborted) onPartial?.("liked");
+      })());
+    }
+    if (needPopularity || needReleaseDate || needTrueReleaseDate) {
+      tasks.push((async () => {
+        const metaKeys = tids.map((id) => "trm:" + id);
+        const cached = await cacheGet(metaKeys).catch(() => ({}));
+        const applyMeta = () => {
+          for (const t of tracks) {
+            const rec = cached["trm:" + t.uri?.split(":")[2]];
+            if (!rec) continue;
+            if (rec.popularity != null && t.popularity == null) t.popularity = rec.popularity;
+            if (rec.releaseDate && !t.releaseDate) {
+              t.releaseDate = rec.releaseDate;
+              const y = Number(String(rec.releaseDate).slice(0, 4));
+              if (!t.year && Number.isFinite(y) && y > 1900 && y < 2100) t.year = y;
+            }
+            t.isrc ??= rec.isrc;
+            t.albumTrackCount ??= rec.albumTrackCount;
+            if (rec.albumType) t.albumType = rec.albumType;
+            if (rec.albumName && !t.albumName) t.albumName = rec.albumName;
+          }
+        };
+        const missing = tids.filter((id) => !cached["trm:" + id]);
+        if (missing.length < tids.length) {
+          applyMeta();
+          if (!signal?.aborted) onPartial?.("meta");
+        }
+        const batches = [];
+        for (let i = 0; i < missing.length; i += 50) batches.push(missing.slice(i, i + 50));
+        addProgTotal(missing.length);
+        let bIdx = 0;
+        const workers = Array.from({ length: Math.min(6, batches.length) }, async () => {
+          while (bIdx < batches.length) {
+            checkAborted(signal);
+            const batch = batches[bIdx++];
+            try {
+              const json = await fetchWebApiJson(`https://api.spotify.com/v1/tracks?ids=${batch.join(",")}`, signal);
+              for (const item of json?.tracks || []) {
+                if (!item?.id) continue;
+                const rec = {
+                  popularity: Number.isFinite(item.popularity) ? item.popularity : null,
+                  releaseDate: item.album?.release_date || null,
+                  isrc: item.external_ids?.isrc,
+                  albumTrackCount: item.album?.total_tracks,
+                  albumType: String(item.album?.album_type || "").toLowerCase(),
+                  albumName: item.album?.name || ""
+                };
+                cached["trm:" + item.id] = rec;
+                fresh["trm:" + item.id] = rec;
+              }
+            } catch (e) {
+              if (signal?.aborted || isAbortError(e)) throw abortError();
+            }
+            bumpProg(batch.length);
+          }
+        });
+        await Promise.all(workers);
+        applyMeta();
+        if (needTrueReleaseDate) {
+          const earliest = new Map();
+          const normKey = (t) => `${String(t.title || "").toLowerCase().replace(/\s*[(\[].*$/, "").replace(/\s+[-–—]\s+.*$/, "").trim()}|${String(t.artists?.[0] || "").toLowerCase().trim()}`;
+          for (const t of tracks) {
+            const k = normKey(t);
+            const raw = t.releaseDate || (t.year ? `${t.year}-01-01` : null);
+            if (!raw) continue;
+            const ms = Date.parse(raw);
+            if (!Number.isFinite(ms)) continue;
+            const prev = earliest.get(k);
+            if (!prev || ms < prev.ms) earliest.set(k, { ms, raw, year: Number(String(raw).slice(0, 4)) });
+          }
+          for (const t of tracks) {
+            const best = earliest.get(normKey(t));
+            if (best) {
+              t.trueReleaseDate = best.raw;
+              t.trueReleaseYear = best.year;
+            }
+          }
+        }
+        if (!signal?.aborted) onPartial?.("meta");
+      })());
+    }
+    if (needPlaycount && Spicetify.GraphQL?.Request) {
+      tasks.push((async () => {
+        const parsePc = (v) => v != null && v !== "" && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null;
+        const pcKeys = tids.map((id) => "pc:" + id);
+        const cached = await cacheGet(pcKeys).catch(() => ({}));
+        const applyPc = () => {
+          for (const t of tracks) {
+            const val = cached["pc:" + t.uri?.split(":")[2]];
+            if (Number.isFinite(val)) t.playcount = val;
+          }
+        };
+        const missingSet = new Set(tids.filter((id) => !Number.isFinite(cached["pc:" + id])));
+        if (missingSet.size < tids.length) {
+          applyPc();
+          if (!signal?.aborted) onPartial?.("playcount");
+        }
+        addProgTotal(missingSet.size);
+        const defs = Spicetify.GraphQL.Definitions || {};
+        let newlyFound = 0;
+        if (missingSet.size && defs.getAlbum) {
+          const albumUris = [...new Set(
+            tracks
+              .filter((t) => missingSet.has(t.uri?.split(":")[2]) && /^spotify:album:[a-zA-Z0-9]+$/.test(t.album || ""))
+              .map((t) => t.album)
+          )];
+          let aIdx = 0;
+          const aWorkers = Array.from({ length: Math.min(16, albumUris.length) }, async () => {
+            while (aIdx < albumUris.length) {
+              checkAborted(signal);
+              const albumUri = albumUris[aIdx++];
+              try {
+                const res = await Promise.race([
+                  Spicetify.GraphQL.Request(defs.getAlbum, { uri: albumUri, locale: "", offset: 0, limit: 300 }),
+                  new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 6e3))
+                ]);
+                const items = res?.data?.albumUnion?.tracksV2?.items || res?.data?.albumUnion?.tracks?.items || [];
+                let hit = 0;
+                for (const entry of items) {
+                  const tr = entry?.track || entry;
+                  const id = tr?.uri?.split(":")[2];
+                  const raw = parsePc(tr?.playcount);
+                  if (id && raw != null) {
+                    cached["pc:" + id] = raw;
+                    fresh["pc:" + id] = raw;
+                    if (missingSet.delete(id)) hit++;
+                  }
+                }
+                if (hit > 0) {
+                  bumpProg(hit);
+                  newlyFound += hit;
+                  if (newlyFound >= 25) {
+                    newlyFound = 0;
+                    applyPc();
+                    if (!signal?.aborted) onPartial?.("playcount");
+                  }
+                }
+              } catch (e) {
+                if (signal?.aborted || isAbortError(e)) throw abortError();
+              }
+            }
+          });
+          await Promise.all(aWorkers);
+          applyPc();
+          if (!signal?.aborted) onPartial?.("playcount");
+        }
+        const stillMissing = [...missingSet];
+        if (stillMissing.length && defs.getTrack) {
+          let idx = 0;
+          const workers = Array.from({ length: Math.min(16, stillMissing.length) }, async () => {
+            while (idx < stillMissing.length) {
+              checkAborted(signal);
+              const id = stillMissing[idx++];
+              try {
+                const res = await Promise.race([
+                  Spicetify.GraphQL.Request(defs.getTrack, { uri: "spotify:track:" + id }),
+                  new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 5e3))
+                ]);
+                const raw = parsePc(res?.data?.trackUnion?.playcount);
+                if (raw != null) {
+                  cached["pc:" + id] = raw;
+                  fresh["pc:" + id] = raw;
+                }
+              } catch (e) {
+                if (signal?.aborted || isAbortError(e)) throw abortError();
+              }
+              bumpProg(1);
+            }
+          });
+          await Promise.all(workers);
+        } else if (stillMissing.length) {
+          bumpProg(stillMissing.length);
+        }
+        applyPc();
+        if (!signal?.aborted) onPartial?.("playcount");
+      })());
+    }
+    if (needAudio) {
+      tasks.push((async () => {
+        const missingAudioIds = [...new Set(tracks.filter((t) => t.energy == null || t.bpm == null).map((t) => t.uri?.split(":")[2]).filter(Boolean))];
+        if (!missingAudioIds.length) return;
+        addProgTotal(missingAudioIds.length);
+        let lastDone = 0;
+        const { features: f } = await audioFeatures(missingAudioIds, (d) => {
+          const delta = d - lastDone;
+          if (delta > 0) {
+            lastDone = d;
+            bumpProg(delta);
+          }
+        }, signal);
+        for (const t of tracks) {
+          const a = f[t.uri?.split(":")[2]];
+          if (!a) continue;
+          if (t.bpm == null && a.tempo != null) t.bpm = a.tempo;
+          if (!t.cam) {
+            const c = Core.camelot(a.key, a.mode);
+            if (c) {
+              t.cam = c;
+              t.keySource = "v1";
+            }
+          }
+          t.energy ??= a.energy ?? null;
+          t.danceability ??= a.danceability ?? null;
+          t.valence ??= a.valence ?? null;
+          t.acousticness ??= a.acousticness ?? null;
+          t.instrumentalness ??= a.instrumentalness ?? null;
+          t.speechiness ??= a.speechiness ?? null;
+          t.loudness ??= a.loudness ?? null;
+          t.liveness ??= a.liveness ?? null;
+          t.timeSignature ??= a.time_signature ?? null;
+        }
+        if (!signal?.aborted) onPartial?.("audio");
+      })());
+    }
+    if (needMonthlyListeners) {
+      tasks.push((async () => {
+        const aids = [...new Set(tracks.map((t) => {
+          const first = t.artistIds?.[0] || "";
+          return /^spotify:artist:[a-zA-Z0-9]+$/.test(first) ? first.split(":")[2] : /^[a-zA-Z0-9]{22}$/.test(first) ? first : null;
+        }).filter(Boolean))];
+        const mlKeys = aids.map((id) => "ml:" + id);
+        const cached = await cacheGet(mlKeys).catch(() => ({}));
+        const missing = aids.filter((id) => !Number.isFinite(cached["ml:" + id]));
+        addProgTotal(missing.length);
+        if (missing.length && Spicetify.GraphQL?.Request && Spicetify.GraphQL?.Definitions?.queryArtistOverview) {
+          let idx = 0;
+          const workers = Array.from({ length: Math.min(14, missing.length) }, async () => {
+            while (idx < missing.length) {
+              checkAborted(signal);
+              const id = missing[idx++];
+              try {
+                const res = await Promise.race([
+                  Spicetify.GraphQL.Request(Spicetify.GraphQL.Definitions.queryArtistOverview, { uri: "spotify:artist:" + id, locale: "", includePrerelease: false }),
+                  new Promise((_, reject) => setTimeout(() => reject(Error("timeout")), 5e3))
+                ]);
+                const raw = Number(res?.data?.artistUnion?.stats?.monthlyListeners);
+                if (Number.isFinite(raw) && raw >= 0) {
+                  cached["ml:" + id] = raw;
+                  fresh["ml:" + id] = raw;
+                }
+              } catch (e) {
+                if (signal?.aborted || isAbortError(e)) throw abortError();
+              }
+              bumpProg(1);
+            }
+          });
+          await Promise.all(workers);
+        }
+        for (const t of tracks) {
+          const first = t.artistIds?.[0] || "";
+          const aid = /^spotify:artist:[a-zA-Z0-9]+$/.test(first) ? first.split(":")[2] : /^[a-zA-Z0-9]{22}$/.test(first) ? first : null;
+          if (aid && Number.isFinite(cached["ml:" + aid])) t.monthlyListeners = cached["ml:" + aid];
+        }
+        if (!signal?.aborted) onPartial?.("monthlyListeners");
+      })());
+    }
+    if (needAlbumColor) {
+      tasks.push((async () => {
+        const urls = [...new Set(tracks.map((t) => t.albumImage).filter(Boolean))];
+        const colKeys = urls.map((u) => "col:" + u);
+        const cached = await cacheGet(colKeys).catch(() => ({}));
+        const missing = urls.filter((u) => !cached["col:" + u]);
+        addProgTotal(missing.length);
+        let idx = 0;
+        const workers = Array.from({ length: Math.min(16, missing.length) }, async () => {
+          while (idx < missing.length) {
+            checkAborted(signal);
+            const url = missing[idx++];
+            const col = await extractImageColor(url);
+            if (col) {
+              cached["col:" + url] = col;
+              fresh["col:" + url] = col;
+            }
+            bumpProg(1);
+          }
+        });
+        await Promise.all(workers);
+        for (const t of tracks) {
+          if (t.albumImage && cached["col:" + t.albumImage]) t.albumColor = cached["col:" + t.albumImage];
+        }
+        if (!signal?.aborted) onPartial?.("albumColor");
+      })());
+    }
+    try {
+      await Promise.all(tasks);
+    } finally {
+      if (Object.keys(fresh).length) {
+        cachePut(fresh).catch(() => {});
+      }
+    }
+    return tracks;
+  }
   return {
     token,
     abortError,
@@ -339,6 +804,7 @@ export function createAudioClient({ Platform, Spicetify, Core, playlists, cacheG
     audioFeatures,
     supported,
     loadTracks,
-    describe
+    describe,
+    enrichTrackStats
   };
 }
