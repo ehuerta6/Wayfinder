@@ -8,6 +8,8 @@ export async function initExtension({
   WayfinderCrawlerAdapter,
   WayfinderTransitions,
   WayfinderFilter,
+  WayfinderSort,
+  WayfinderDedupe,
   WayfinderUI,
   WayfinderPlaylist
 }) {
@@ -28,7 +30,8 @@ export async function initExtension({
     audioFeatures,
     supported,
     loadTracks,
-    describe
+    describe,
+    enrichTrackStats
   } = createAudioClient({ Platform, Spicetify, Core, playlists, cacheGet, cachePut, say });
   function matchesCopy(items, uris) {
     return items.length === uris.length && items.every((item, i) => item.uri === uris[i]);
@@ -253,25 +256,97 @@ export async function initExtension({
   };
   async function tagGenres(tracks, progress, cancelled) {
     const adapter = getCrawlerAdapter();
-    const tags =  new Map();
+    const tags = new Map();
     const ids = [...new Set(tracks.flatMap((t) => t.artistIds).filter((id) => /^spotify:artist:[a-zA-Z0-9]+$/.test(id)))];
-    let cursor = 0;
-    async function worker() {
-      while (cursor < ids.length && !cancelled()) {
-        const id = ids[cursor++];
-        const genres = await adapter.getArtistGenres(id);
-        tags.set(id, genres);
-        progress(tags.size, ids.length);
-      }
+    const cacheKeys = ids.map((id) => "gn:" + id.split(":")[2]);
+    const cached = await cacheGet(cacheKeys).catch(() => ({}));
+    const fresh = Object.create(null);
+    const missing = [];
+    for (const id of ids) {
+      const aid = id.split(":")[2];
+      if (Array.isArray(cached["gn:" + aid])) tags.set(id, cached["gn:" + aid]);
+      else missing.push(id);
     }
-    await Promise.all(Array.from({ length: Math.min(6, ids.length) }, () => worker()));
+    if (tags.size) progress(tags.size, ids.length);
+    try {
+      if (missing.length) {
+        const batches = [];
+        for (let i = 0; i < missing.length; i += 50) batches.push(missing.slice(i, i + 50));
+        let bIdx = 0;
+        await Promise.all(Array.from({ length: Math.min(6, batches.length) }, async () => {
+          while (bIdx < batches.length && !cancelled()) {
+            const batch = batches[bIdx++];
+            const rawIds = batch.map((u) => u.split(":")[2]);
+            let json = null;
+            if (Spicetify.CosmosAsync?.get) {
+              try {
+                const res = await Spicetify.CosmosAsync.get(`https://api.spotify.com/v1/artists?ids=${rawIds.join(",")}`);
+                if (res?.artists) json = res;
+              } catch {
+              }
+            }
+            if (!json) {
+              try {
+                const tok = await token();
+                const res = await fetch(`https://api.spotify.com/v1/artists?ids=${rawIds.join(",")}`, {
+                  headers: { Authorization: `Bearer ${tok}` }
+                });
+                if (res.ok) json = await res.json();
+              } catch {
+              }
+            }
+            for (const art of json?.artists || []) {
+              if (!art?.id) continue;
+              const u = "spotify:artist:" + art.id;
+              const g = Array.isArray(art.genres) ? art.genres.filter((x) => typeof x === "string" && x.trim()) : [];
+              tags.set(u, g);
+              fresh["gn:" + art.id] = g;
+              progress(tags.size, ids.length);
+            }
+          }
+        }));
+      }
+      const stillMissing = ids.filter((id) => !tags.has(id));
+      let cursor = 0;
+      await Promise.all(Array.from({ length: Math.min(10, stillMissing.length) }, async () => {
+        while (cursor < stillMissing.length && !cancelled()) {
+          const id = stillMissing[cursor++];
+          const genres = await adapter.getArtistGenres(id);
+          const list = Array.isArray(genres) ? genres : [];
+          tags.set(id, list);
+          fresh["gn:" + id.split(":")[2]] = list;
+          progress(tags.size, ids.length);
+        }
+      }));
+    } finally {
+      if (Object.keys(fresh).length) cachePut(fresh).catch(() => {});
+    }
     return tracks.map((t) => ({
       ...t,
       genres: [...new Set(t.artistIds.flatMap((id) => tags.get(id) || []))],
       genresIncomplete: !t.artistIds.length || t.artistIds.length < t.artists.length || t.artistIds.some((id) => !tags.get(id)?.length)
     }));
   }
-  async function filterPlaylist(uri) {
+  async function queueTracks(uris, playFirst = false) {
+    if (!uris.length) throw Error("No tracks to queue");
+    const player = Platform.PlayerAPI;
+    const add = Spicetify.addToQueue?.bind(Spicetify) ?? player?.addToQueue?.bind(player);
+    const pending = uris.slice(playFirst ? 1 : 0);
+    if (pending.length && !add) throw Error("Queue API unavailable in this Spotify client");
+    if (playFirst) {
+      if (!player?.play) throw Error("Playback unavailable in this Spotify client");
+      await player.play({ uri: uris[0] });
+    }
+    for (let i = 0; i < pending.length; i += 100) {
+      try {
+        await add(pending.slice(i, i + 100).map((uri) => ({ uri })));
+      } catch {
+        throw Error("Queue update interrupted. Check the queue before trying again.");
+      }
+    }
+    return uris.length;
+  }
+  async function loadPlaylistTracksForTools(uri, opts = {}) {
     const ac = typeof AbortController === "function" ? new AbortController() : null;
     const cancelOpts = ac ? { onCancel: () => ac.abort() } : void 0;
     let snapshot, rows, tracks;
@@ -280,36 +355,161 @@ export async function initExtension({
       snapshot = await playlists.read(uri, true, { allowReadOnly: true });
       checkAborted(ac?.signal);
       rows = snapshot.items.filter((t) => supported(t) && !t.isLocal && !t.is_local);
-      tracks = await describe(rows, (n, total) => WayfinderUI.progress(uri, "Analyzing tracks", n + " / " + total, total ? n / total * 100 : null, cancelOpts), ac?.signal);
+      tracks = await describe(rows, (n, total) => WayfinderUI.progress(uri, "Analyzing tracks", n + " / " + total, total ? n / total * 100 : null, cancelOpts), ac?.signal, opts);
     } catch (e) {
       if (isAbortError(e)) {
         WayfinderUI.clear(uri);
         say("Cancelled");
-        return;
+        return null;
       }
       throw e;
     }
-    if (!tracks.length) throw Error("No supported tracks to filter");
     WayfinderUI.clear(uri);
+    if (!tracks.length) throw Error("No supported tracks found");
     tracks.forEach((track, i) => {
       track.artistIds = (rows[i].artists || []).map((a) => a.uri || (/^[a-zA-Z0-9]{22}$/.test(a.id) ? "spotify:artist:" + a.id : null)).filter(Boolean);
     });
-    const choice = await WayfinderUI.filterModal(snapshot, tracks, tagGenres);
+    const exclusionTracks = async (value) => {
+      const id = /^(?:spotify:playlist:|https:\/\/open\.spotify\.com\/playlist\/)([a-zA-Z0-9]{22})(?:\?.*)?$/.exec(value.trim())?.[1];
+      if (!id) throw Error("Paste a Spotify playlist link or URI");
+      const other = await playlists.read("spotify:playlist:" + id, false, { allowReadOnly: true });
+      return new Set(other.items.map((item) => item.uri));
+    };
+    const playTrack = async (trackUri) => {
+      try {
+        if (Spicetify.Player?.playUri) await Spicetify.Player.playUri(trackUri);
+        else await Platform.PlayerAPI.play({ uri: trackUri });
+      } catch {
+        say("Could not play this track");
+      }
+    };
+    return { snapshot: { ...snapshot, playTrack, exclusionTracks }, rows, tracks };
+  }
+  function makeEnricher() {
+    return (list, flags, onProg, isCancelled, onPartial) => {
+      const ac = typeof AbortController === "function" ? new AbortController() : null;
+      const poll = ac && isCancelled ? setInterval(() => { if (isCancelled()) ac.abort(); }, 150) : null;
+      return enrichTrackStats(list, flags, onProg, ac?.signal, onPartial).finally(() => { if (poll) clearInterval(poll); });
+    };
+  }
+  async function sortOrShufflePlaylist(uri, metric = "playcount") {
+    const needsAudio = WayfinderSort.needsFor(metric)?.needAudio === true;
+    const loaded = await loadPlaylistTracksForTools(uri, { skipAudioFetch: !needsAudio });
+    if (!loaded) return;
+    const { snapshot, tracks } = loaded;
+    const choice = await WayfinderUI.sortModal(snapshot, tracks, makeEnricher(), metric);
     if (!choice) return;
-    const { rules, classified, existing, name } = choice;
+    const { destination, order, name, mode } = choice;
+    validateOrder(tracks, order);
+    if (destination === "existing") {
+      if (!snapshot.canEdit) throw Error("You do not have edit rights on this playlist");
+      let next = 0;
+      const target = snapshot.items.map((item) => supported(item) && !item.isLocal && !item.is_local ? tracks[order[next++]] : item);
+      if (!await playlists.applyConfirmed(uri, snapshot, target)) return;
+      say(`${mode === "shuffle" ? "Shuffled" : "Sorted"} ${tracks.length} tracks in place · Date added preserved`);
+      syncBarAndHub();
+      refreshOpenHub();
+    } else if (destination === "queue") {
+      const n = await queueTracks(order.map((i) => tracks[i].uri), false);
+      say(`Added ${n} tracks to Queue`);
+    } else {
+      WayfinderUI.progress(uri, "Creating playlist copy", name);
+      const copy = await createPlaylist([uri], name, order.map((i) => tracks[i].uri));
+      WayfinderUI.clear(uri);
+      Platform.History.push(URI.fromString(copy).toURLPath(true));
+      say(`Created "${name}" · ${tracks.length} tracks`);
+    }
+  }
+  async function quickShuffleAndPlay(uri, shuffleMode = "artist") {
+    const loaded = await loadPlaylistTracksForTools(uri, { skipAudioFetch: shuffleMode !== "vibe_flow" });
+    if (!loaded) return;
+    const { tracks } = loaded;
+    const order = WayfinderSort.smartShuffle(tracks, { mode: shuffleMode, Core });
+    const n = await queueTracks(order.map((i) => tracks[i].uri), true);
+    say(`${shuffleMode === "vibe_flow" ? "Vibe & Flow" : "Smart"} Shuffle playing · ${n} tracks queued`);
+  }
+  async function dedupePlaylist(uri) {
+    const loaded = await loadPlaylistTracksForTools(uri, { skipAudioFetch: true });
+    if (!loaded) return;
+    const { snapshot, tracks } = loaded;
+    const choice = await WayfinderUI.dedupeModal(snapshot, tracks, makeEnricher());
+    if (!choice) return;
+    const { destination, keep, remove, name } = choice;
+    if (!remove.length) return say("No duplicates to remove");
+    if (destination === "existing") {
+      if (!snapshot.canEdit) throw Error("You do not have edit rights on this playlist");
+      if (!await WayfinderUI.reviewRemoval(snapshot, remove)) return;
+      WayfinderUI.progress(uri, "Removing duplicates", `Removing ${remove.length} tracks…`);
+      await WayfinderFilter.removeVerified(uri, snapshot, remove, playlists, Platform.PlaylistAPI);
+      WayfinderUI.clear(uri);
+      playlists.forgetOrder(uri);
+      say(`Removed ${remove.length} duplicate${remove.length === 1 ? "" : "s"} · ${keep.length} tracks kept with Date added preserved`);
+      syncBarAndHub();
+      refreshOpenHub();
+    } else {
+      const archive = destination === "archive";
+      WayfinderUI.progress(uri, archive ? "Archiving selected tracks" : "Creating clean copy", name);
+      const copy = await createPlaylist([uri], name, (archive ? remove : keep).map((t) => t.uri));
+      WayfinderUI.clear(uri);
+      Platform.History.push(URI.fromString(copy).toURLPath(true));
+      say(archive ? `Archived ${remove.length} tracks · Original unchanged` : `Clean copy verified · ${keep.length} tracks (${remove.length} duplicates removed)`);
+    }
+  }
+  async function filterPlaylist(uri, kind = "custom", preset = "") {
+    const loaded = await loadPlaylistTracksForTools(uri, { skipAudioFetch: kind !== "vibe" });
+    if (!loaded) return;
+    const { snapshot, tracks } = loaded;
+    let choice;
+    if (kind === "genre") choice = await WayfinderUI.genreFilterModal(snapshot, tracks, tagGenres);
+    else if (kind === "vibe") choice = await WayfinderUI.vibeFilterModal(snapshot, tracks);
+    else {
+      if (preset === "only" || preset === "exclude") await enrichTrackStats(tracks, { needLiked: true });
+      choice = await WayfinderUI.customFilterModal(snapshot, tracks, makeEnricher(), preset);
+    }
+    if (!choice) return;
+    const { rules, classified, existing, destination, name, sortMetric, sortDir } = choice;
     const { keep, remove, unknown } = WayfinderFilter.evaluate(classified, rules);
     const unverified = new Set(unknown.map((t) => t.uid));
-    const matches = keep.filter((t) => !unverified.has(t.uid));
+    let matches = keep.filter((t) => !unverified.has(t.uid));
     if (!matches.length) throw Error("No confirmed matches");
+    if (sortMetric && sortMetric !== "original") {
+      const needs = WayfinderSort.needsFor(sortMetric);
+      if (needs) {
+        WayfinderUI.progress(uri, "Loading sort data", snapshot.name);
+        try {
+          await enrichTrackStats(matches, needs);
+        } finally {
+          WayfinderUI.clear(uri);
+        }
+      }
+      const { order, missingCount } = WayfinderSort.sortOrder(matches, { metric: sortMetric, direction: sortDir });
+      if (missingCount === matches.length) throw Error("No data for this sort. Choose another metric.");
+      matches = order.map((i) => matches[i]);
+    }
     if (existing) {
       if (!snapshot.canEdit || !remove.length) throw Error("No editable selection");
+      if (!await WayfinderUI.reviewRemoval(snapshot, remove, sortMetric !== "original")) return;
       WayfinderUI.progress(uri, "Filtering playlist", "Verifying entries…");
-      await WayfinderFilter.removeVerified(uri, snapshot, remove, playlists, Platform.PlaylistAPI);
+      const after = await WayfinderFilter.removeVerified(uri, snapshot, remove, playlists, Platform.PlaylistAPI);
+      WayfinderUI.clear(uri);
       playlists.forgetOrder(uri);
+      if (sortMetric && sortMetric !== "original") {
+        const byUid = new Map(matches.map((t, i) => [t.uid, i]));
+        const keptItems = after.items.filter((it) => byUid.has(it.uid)).sort((a, b) => byUid.get(a.uid) - byUid.get(b.uid));
+        let next = 0;
+        const target = after.items.map((it) => byUid.has(it.uid) ? keptItems[next++] : it);
+        if (!await playlists.applyConfirmed(uri, after, target)) return;
+      }
       say("Removed " + remove.length + " tracks · Remaining order verified");
+      syncBarAndHub();
+      refreshOpenHub();
+    } else if (destination === "queue") {
+      const n = await queueTracks(matches.map((t) => t.uri), false);
+      say(`Added ${n} filtered tracks to Queue`);
     } else {
       WayfinderUI.progress(uri, "Creating filtered copy", name);
       const copy = await createPlaylist([uri], name, matches.map((t) => t.uri));
+      WayfinderUI.clear(uri);
       Platform.History.push(URI.fromString(copy).toURLPath(true));
       say("Filtered copy verified · " + matches.length + " tracks");
     }
@@ -752,18 +952,14 @@ export async function initExtension({
     loadTray,
     start,
     filterPlaylist,
+    sortOrShufflePlaylist,
+    dedupePlaylist,
     tuneTransitions,
     openCrawler,
     addToTray
   });
   Spicetify.SVGIcons["wayfinder"] = '<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><circle cx="1.8" cy="10" r="1.15"/><path d="M3 10h1V7a.8.8 0 0 1 1.6 0v5a.8.8 0 0 0 1.6 0V4a.8.8 0 0 1 1.6 0v7a.8.8 0 0 0 1.6 0V7a.8.8 0 0 1 1.6 0v2l2.5-3.5"/></g><path fill="currentColor" d="M12.3 4.8 16 3.6 15.2 7Z"/>';
   const { Item, SubMenu } = Spicetify.ContextMenu;
-  const filterAction = () => new Item(
-    "Filter playlist",
-    ([uri]) => playlists.run(uri, () => filterPlaylist(uri)),
-    (uris) => uris.length === 1 && URI.isPlaylistV1OrV2(uris[0]),
-    "wayfinder"
-  );
   new SubMenu("Wayfinder", [
     new Item("Mix existing playlist", ([uri]) => start(uri, true), ([uri]) => URI.isPlaylistV1OrV2(uri)),
     new Item("Create mixed copy", ([uri]) => start(uri), ([uri]) => URI.isPlaylistV1OrV2(uri)),
@@ -772,6 +968,13 @@ export async function initExtension({
       ([uri]) => playlists.run(uri, () => playlists.restore(uri)),
       ([uri]) => URI.isPlaylistV1OrV2(uri) && playlists.canUndo(uri)
     ),
+    new Item("Sort & Smart Shuffle", ([uri]) => playlists.run(uri, () => sortOrShufflePlaylist(uri)), ([uri]) => URI.isPlaylistV1OrV2(uri)),
+    new Item("Shuffle & Play (Smart)", ([uri]) => playlists.run(uri, () => quickShuffleAndPlay(uri, "artist")), ([uri]) => URI.isPlaylistV1OrV2(uri)),
+    new Item("Shuffle & Play (Vibe & Flow)", ([uri]) => playlists.run(uri, () => quickShuffleAndPlay(uri, "vibe_flow")), ([uri]) => URI.isPlaylistV1OrV2(uri)),
+    new Item("Duplicate Tracks Manager", ([uri]) => playlists.run(uri, () => dedupePlaylist(uri)), ([uri]) => URI.isPlaylistV1OrV2(uri)),
+    new Item("Genre Filter", ([uri]) => playlists.run(uri, () => filterPlaylist(uri, "genre")), ([uri]) => URI.isPlaylistV1OrV2(uri)),
+    new Item("Vibe Filter", ([uri]) => playlists.run(uri, () => filterPlaylist(uri, "vibe")), ([uri]) => URI.isPlaylistV1OrV2(uri)),
+    new Item("Custom Filter", ([uri]) => playlists.run(uri, () => filterPlaylist(uri, "custom")), ([uri]) => URI.isPlaylistV1OrV2(uri)),
     new Item("Find matching tracks", (uris) => openCrawler(uris)),
     new Item("Add to seed tray", (uris) => addToTray(uris)),
     new Item("Open seed tray", () => openCrawler([])),
@@ -789,12 +992,10 @@ export async function initExtension({
       label,
       ([uri]) => playlists.run(uri, () => playlists.recover(uri, i === 1)),
       ([uri]) => URI.isPlaylistV1OrV2(uri) && playlists.canResume(uri)
-    )),
-    filterAction()
+    ))
   ], (uris) => uris.length >= 1 && uris.every((u) => !!seedTypeFromUri(u)), false, "wayfinder").register();
-  filterAction().register?.();
   if (Spicetify.Topbar?.Button)
     new Spicetify.Topbar.Button("Wayfinder Hub", "wayfinder", () => openHub(activePlaylistUri() ? "order" : "discover"));
-  window.Wayfinder = { run: start, crawl: openCrawler, openHub, loadTracks, core: Core, crawler: WayfinderCrawler, presets: Core.ARC_PRESETS };
+  window.Wayfinder = { run: start, crawl: openCrawler, openHub, loadTracks, core: Core, crawler: WayfinderCrawler, sort: WayfinderSort, dedupe: WayfinderDedupe, filter: WayfinderFilter, presets: Core.ARC_PRESETS };
   log("loaded");
 }

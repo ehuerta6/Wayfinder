@@ -161,7 +161,7 @@ export function crawlerModal(initialSeeds, { defaultName = "", onChange = void 0
   const nameInput = document.createElement("input");
   nameInput.type = "text";
   nameInput.value = defaultName || `Wayfinder — ${seeds[0]?.name || "Custom Mix"}`;
-  nameInput.style.cssText = "background:var(--wayfinder-surface);color:var(--wayfinder-text);font:inherit;border:1px solid #696969;padding:8px 10px;border-radius:8px;width:58%;font-weight:400";
+  nameInput.style.cssText = "background:#1e1e1e;color:#ffffff;font:inherit;border:1px solid rgba(255,255,255,.13);padding:8px 12px;border-radius:9px;width:58%;font-weight:400";
   nameInput.oninput = () => {
     customName = !!nameInput.value.trim();
   };
@@ -184,7 +184,7 @@ export function crawlerModal(initialSeeds, { defaultName = "", onChange = void 0
     const box = document.createElement("input");
     box.type = "checkbox";
     box.checked = checked;
-    box.style.cssText = "width:18px;height:18px;accent-color:#65dcff;cursor:pointer";
+    box.style.cssText = "width:18px;height:18px;accent-color:var(--wayfinder-accent);cursor:pointer";
     row.append(box);
     return { row, box };
   };

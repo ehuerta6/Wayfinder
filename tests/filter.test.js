@@ -93,3 +93,50 @@ test("unexpected post-write changes and ambiguous network errors never trigger a
     expect(calls).toBe(1);
   }
 });
+test("extended filters support excludeGenres, genreMatchAll, language, keywords, explicit, and vibeMixer", () => {
+  const rows = classify([
+    track("1", { title: "Noche de Amor", artists: ["Bad Bunny"], genres: ["latin", "pop"], explicit: true, popularity: 85, playcount: 5e6, durationMs: 2e5, ...Core.VIBE_ARCHETYPES[3].mu }),
+    track("2", { title: "Midnight House", artists: ["Daft Punk"], genres: ["house", "dance"], explicit: false, popularity: 70, playcount: 2e6, durationMs: 27e4, ...Core.VIBE_ARCHETYPES[0].mu }),
+    track("3", { title: "Quiet Acoustic Night", artists: ["Bon Iver"], genres: ["folk", "indie"], explicit: false, popularity: 55, playcount: 5e5, durationMs: 23e4, ...Core.VIBE_ARCHETYPES[9].mu })
+  ], Core);
+  expect(rows[0].language).toBe("es");
+  const exc = evaluate(rows, { excludeGenres: ["folk"], explicit: "clean" });
+  expect(exc.keep.map((t) => t.uid)).toEqual(["2"]);
+  const allG = evaluate(rows, { genres: ["latin", "pop"], genreMatchAll: true });
+  expect(allG.keep.map((t) => t.uid)).toEqual(["1"]);
+  const kw = evaluate(rows, { keywords: ["midnight"], excludeKeywords: ["remix"] });
+  expect(kw.keep.map((t) => t.uid)).toEqual(["2"]);
+  const popRange = evaluate(rows, { minPopularity: 60, maxPopularity: 80 });
+  expect(popRange.keep.map((t) => t.uid)).toEqual(["2"]);
+  const mixed = evaluate(rows, { vibeMixer: { house: 50, latin: 50 }, mixerLimit: 2 });
+  expect(mixed.keep.map((t) => t.uid)).toEqual(["1", "2"]);
+});
+test("genre grouping, noise filtering, versions, liked, release types, camelot harmonic and quick filters work", () => {
+  const { groupGenre, isNoiseGenre, detectTrackVersions, releaseCategory, harmonicNeighbors } = require("../src/filter.js");
+  expect(groupGenre("deep house")).toBe("house");
+  expect(groupGenre("uk drill")).toBe("hip hop / rap");
+  expect(isNoiseGenre("seen live")).toBe(true);
+  expect(isNoiseGenre("electropop")).toBe(false);
+  expect(detectTrackVersions({ title: "Song (Live Acoustic Remix)" })).toEqual({
+    live: true,
+    remix: true,
+    acoustic: true,
+    instrumental: false
+  });
+  expect(releaseCategory({ albumType: "single", albumTrackCount: 5 })).toBe("ep");
+  expect(releaseCategory({ albumType: "single", albumTrackCount: 2 })).toBe("single");
+  expect([...harmonicNeighbors("8A")].sort()).toEqual(["7A", "8A", "8B", "9A"]);
+  const rows = classify([
+    track("1", { title: "Track One (Live)", artists: ["Artist A"], isLiked: true, albumType: "album", cam: { n: 8, l: "A" }, releaseDate: "2020-05-01", addedAt: "2026-01-10T00:00:00Z", genres: ["deep house", "seen live"] }),
+    track("2", { title: "Track One", artists: ["Artist A"], isLiked: false, albumType: "single", albumTrackCount: 1, cam: { n: 9, l: "A" }, releaseDate: "2022-05-01", addedAt: "2026-02-10T00:00:00Z", genres: ["synth pop"] }),
+    track("3", { title: "Track Two (Remix)", artists: ["Artist B"], isLiked: true, albumType: "compilation", cam: { n: 2, l: "B" }, releaseDate: "2024-05-01", addedAt: "2026-03-10T00:00:00Z", genres: ["techno"] })
+  ], Core);
+  expect(evaluate(rows, { versions: { live: "only" } }).keep.map((t) => t.uid)).toEqual(["1"]);
+  expect(evaluate(rows, { versions: { remix: "exclude" } }).keep.map((t) => t.uid)).toEqual(["1", "2"]);
+  expect(evaluate(rows, { liked: "only" }).keep.map((t) => t.uid)).toEqual(["1", "3"]);
+  expect(evaluate(rows, { releaseTypes: ["single"] }).keep.map((t) => t.uid)).toEqual(["2"]);
+  expect(evaluate(rows, { camelotKeys: ["8A"], harmonicKeys: true }).keep.map((t) => t.uid)).toEqual(["1", "2"]);
+  expect(evaluate(rows, { genres: ["house"], groupSimilarGenres: true, filterNoiseTags: true }).keep.map((t) => t.uid)).toEqual(["1"]);
+  expect(evaluate(rows, { quickOnePerArtist: true }).keep.map((t) => t.uid)).toEqual(["1", "3"]);
+  expect(evaluate([rows[1], { ...rows[1], uid: "2b" }], { quickRemoveDuplicates: true }).keep.map((t) => t.uid)).toEqual(["2"]);
+});

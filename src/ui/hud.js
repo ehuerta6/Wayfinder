@@ -1,5 +1,5 @@
 import { element } from "./dom.js";
-export function createHud() {
+export function createHud(metrics = []) {
   const stack = element("div", "", "wayfinder-stack");
   const active =  new Map();
   const banners =  new Map();
@@ -200,18 +200,35 @@ export function createHud() {
       }
       body.append(mainCard);
       if (ctx.uri) {
-        const filterCard = element("div", "", "wayfinder-hub-card");
-        filterCard.append(
-          element("h3", "Filter tracks"),
-          element("p", "Narrow this playlist by vibe, artist genre, BPM, energy, or release year.")
-        );
-        const fBtn = element("button", "Filter playlist", "wayfinder-hub-cta is-sec");
-        fBtn.onclick = () => {
-          closeHub();
-          ctx.onFilter?.();
-        };
-        filterCard.append(fBtn);
-        body.append(filterCard);
+        const tools = element("div", "", "wayfinder-hub-card wf-tools");
+        function section(label) {
+          const group = element("details");
+          group.append(element("summary", label));
+          tools.append(group);
+          return group;
+        }
+        function action(parent, label, run) {
+          const button = element("button", label);
+          button.type = "button";
+          button.onclick = () => {
+            closeHub();
+            run();
+          };
+          parent.append(button);
+        }
+        const sorts = section("Sort By");
+        for (const metric of metrics) action(sorts, metric.label, () => ctx.onSortShuffle?.(metric.id));
+        const quick = section("Quick Filters");
+        action(quick, "Remove Duplicates…", () => ctx.onDedupe?.());
+        for (const [key, label] of [["unavailable", "Remove Unavailable…"], ["artist", "One Track per Artist"], ["exclude", "Remove Liked"], ["only", "Liked Only"]]) {
+          action(quick, label, () => ctx.onCustomFilter?.(key));
+        }
+        const advanced = section("Advanced Filters");
+        action(advanced, "Vibe Filter", () => ctx.onVibeFilter?.());
+        action(advanced, "Genre Filter", () => ctx.onGenreFilter?.());
+        action(advanced, "Custom Filter", () => ctx.onCustomFilter?.());
+        action(tools, "Shuffle", () => ctx.onSortShuffle?.("shuffle"));
+        body.append(tools);
       }
     } else if (hubTab === "tune") {
       const tuneCard = element("div", "", "wayfinder-hub-card");
