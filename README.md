@@ -1,47 +1,53 @@
-<img src="assets/wayfinder.svg" width="172" alt="Wayfinder">
+<h1 align="center">
+  <img src="https://raw.githubusercontent.com/ehuerta6/Wayfinder/main/assets/cover.png" width="180" alt="Wayfinder">
+</h1>
 
-# Wayfinder
+<p align="center"><strong>Find your way through music.</strong></p>
 
-*Find your way through music.*
-
-Wayfinder is a [Spicetify](https://spicetify.app/) extension for Spotify Desktop. Sort, smart-shuffle, deduplicate, and filter playlists without losing `Date added` or `Added by`, discover related tracks with explainable match reasons, sequence harmonic + BPM DJ mixes in a background Web Worker, and tune Spotify Mix transitions by ear.
-
-[Install](#install) · [User guide](docs/guide.md) · [How mixing works](docs/how-it-works.md) · [DJ mixing techniques](docs/mixing-techniques.md) · [Changelog](CHANGELOG.md)
+<p align="center">
+  <img src="https://img.shields.io/badge/Spotify-Desktop-22D3EE?style=flat-square&amp;labelColor=334155" alt="Spotify Desktop">
+  <img src="https://img.shields.io/badge/Spicetify-Extension-536BB4?style=flat-square&amp;labelColor=334155" alt="Spicetify extension">
+</p>
 
 ## Features
 
-- **Wayfinder Hub**: Quick right-side drawer from the playlist action bar or top bar with Order, Tune, and Discover tabs, plus persisted recovery and undo banners across Spotify reloads.
-- **Sort & Smart Shuffle**: Sort playlists by 20+ metrics (Global Play Count, Popularity, Monthly Listeners, Release Date, BPM, Camelot Key, Energy Wave, Album Color, Liked Status, Duration, and more) or run **Artist-Spaced** and **Vibe & Flow** Smart Shuffle. In-place reorders preserve `Date added` and `Added by`.
-- **Duplicate Tracks Manager**: Detect Exact and Possible duplicates using URI, ISRC, and normalized title/artist matching. Compare play counts, release year, and duration, swap which copy to keep, export/archive duplicates, create a clean copy, or remove duplicates in place.
-- **Genre, Vibe & Custom Filters**:
-  - **Genre Filter**: Left-click to include and right-click to exclude artist genres with live track counts and sort order.
-  - **Vibe Filter**: One-click mood and energy presets powered by audio features.
-  - **Custom Filter**: Combine keyword groups, track versions (Live, Remix, Acoustic, Instrumental), liked/explicit/followed status, release types, language, exclusion playlists, Camelot keys, and editable slider + text ranges (Plays, Popularity, Duration, Release Date, Date Added, BPM, and audio traits).
-- **Harmonic + BPM Ordering**: Sequences playlists by Camelot key, tempo flow, groove family, vocal-clash avoidance, and energy arcs. Large playlists (`>= 150` tracks) run in an inline Blob Web Worker with cancelable progress and automatic main-thread fallback.
-- **Tune Transitions by Ear & Auto-Tune**: Compare Spotify Auto vs. custom transitions with A/B playback, 2-lane overlap timeline, 1-click DJ presets (Bass Swap, EQ Swap, Filter Out, Echo/Cut), automatic style suggestions, bar-aligned boundary nudges, and fast parallel saving.
-- **Explainable Seed Crawler**: Right-click any track, artist, or playlist and choose **Wayfinder → Find matching tracks**. Inspect why each track matched (shared producer, same scene, vibe compatibility), toggle tracks, rename the playlist, or retry **Balanced** before writing anything to Spotify.
+- **[Mixer](docs/mixing.md)** — Order tracks by key and tempo, and choose how the energy builds.
+- **[Music Crawler](docs/discovery.md)** — Find new music from songs, artists or playlists and see why each track matched.
+- **[Auto-Tune Transitions](docs/transitions.md)** — Automatically time the overlap between songs in Spotify Mix.
+- **[Sort & Smart Shuffle](docs/guide.md#sort-shuffle-and-review-duplicates)** — Sort by plays, release date or BPM, or shuffle to space out repeat artists.
+- **[Custom Filter](docs/filtering.md)** — Combine tempo, energy and release year to narrow down a playlist.
+- **[Dedupe](docs/guide.md#sort-shuffle-and-review-duplicates)** — Compare duplicate tracks and choose which copy to keep.
 
-| I want to… | Where to start |
-| --- | --- |
-| Sort or smart-shuffle a playlist in place | Right-click playlist → **Wayfinder → Sort & Smart Shuffle** |
-| Find and remove duplicate tracks safely | Right-click playlist → **Wayfinder → Duplicate Tracks Manager** |
-| Filter by genre, vibe, plays, BPM, or keywords | [Filter playlist](docs/filtering.md) |
-| Discover new tracks with match explanations | [Seed Crawler](docs/discovery.md) |
-| Try a harmonic DJ order without changing the original | [Create mixed copy](docs/mixing.md) |
-| Hear and tune how two songs overlap | [Tune transitions](docs/transitions.md) |
-| Learn practical DJ mixing techniques | [DJ mixing techniques](docs/mixing-techniques.md) |
+Save the new order as a separate playlist, or reorder the original without losing who added each song or when.
 
-Edits to a shared playlist affect everyone. [Undo last reorder](docs/mixing.md#undo-or-recover-an-order) restores track order only; it cannot restore removed songs or transition edits.
+## See it in Spotify
+
+Click the waveform in Spotify’s top bar to open **Wayfinder Hub**.
+
+<p align="center">
+  <img src="assets/screenshots/hub.png" align="middle" width="26%" alt="Wayfinder Hub with the Order tab open">
+  <img src="assets/screenshots/smart-shuffle.png" align="middle" width="71%" alt="Smart Shuffle preview showing track order, tempo and key">
+</p>
+
+*Open Shuffle from the Order tab and preview the new track order before saving.*
+
+![Custom Filter with live recordings excluded and tempo and energy ranges visible](assets/screenshots/custom-filter.png)
+
+*Custom Filter updates the song count as you change the rules.*
 
 ## Install
 
-Set up [Spicetify](https://spicetify.app/) first. If you previously used DJ Mix, remove it before installing Wayfinder so controls do not duplicate (`spicetify config extensions dj-mix.js-` and remove any Marketplace entry).
+Set up [Spicetify](https://spicetify.app/) for Spotify Desktop.
 
-### Spicetify Marketplace (Recommended)
+**Spicetify Marketplace**<br>
+Open **Marketplace → Extensions**, search for **Wayfinder** and click **Install**.
 
-Open **Marketplace** in Spotify, switch to the **Extensions** tab, search for **Wayfinder**, and click **Install**.
+<details>
+<summary>Manual install with the Spicetify CLI</summary>
 
-### Manual — macOS and Linux
+These commands download Wayfinder from `main`.
+
+**macOS and Linux**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ehuerta6/Wayfinder/main/wayfinder.js -o "$(dirname "$(spicetify -c)")/Extensions/wayfinder.js"
@@ -49,7 +55,7 @@ spicetify config extensions wayfinder.js
 spicetify apply
 ```
 
-### Manual — Windows PowerShell
+**Windows PowerShell**
 
 ```powershell
 Invoke-WebRequest https://raw.githubusercontent.com/ehuerta6/Wayfinder/main/wayfinder.js -OutFile "$(Split-Path (spicetify -c))\Extensions\wayfinder.js"
@@ -57,18 +63,16 @@ spicetify config extensions wayfinder.js
 spicetify apply
 ```
 
-### Check the installation
+To uninstall manually, run `spicetify config extensions wayfinder.js-`, then `spicetify apply`. Delete `wayfinder.js` from the Extensions folder.
 
-After Spotify reopens, check the playlist **⋯** menu for **Wayfinder** and the top bar for **Wayfinder Hub**. To uninstall manually, run `spicetify config extensions wayfinder.js-`, then `spicetify apply` and delete `wayfinder.js` from the Extensions folder.
+</details>
 
-## Development & Releases
+When Spotify reopens, look for **Wayfinder** in a playlist’s **⋯** menu.
 
-Edit `src/`, then run these commands from the repository root with [Bun](https://bun.sh/) and Node.js installed:
+## Before you save
 
-```sh
-bun install
-bun run build
-bun run verify
-```
+You need edit access to change a shared playlist, and everyone sees the changes.
 
-`bun run build` bundles `src/index.js` into `wayfinder.js` via `esbuild`. `bun run verify` checks bundle freshness, syntax, Biome lint, TypeScript `tsc --noEmit`, and the full offline test suite. Pushing a `v*` tag matching `package.json` triggers `.github/workflows/release.yml` to verify and publish `wayfinder.js` with its SHA-256 checksum on GitHub Releases. See [Development and testing](docs/development.md) for details.
+[Undo last reorder](docs/mixing.md#undo-or-recover-an-order) restores the song order. It can’t recover deleted tracks or reverse transition edits. To edit transitions, you need a playlist you own and access to Spotify’s Mix editor.
+
+[User guide](docs/guide.md) · [Mixing techniques](docs/mixing-techniques.md) · [How ordering works](docs/how-it-works.md) · [Development](docs/development.md) · [Changelog](CHANGELOG.md)
