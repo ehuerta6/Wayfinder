@@ -1,10 +1,11 @@
 [
   {
     "name": "Wayfinder",
-    "description": "Discover music from songs, artists and playlists, filter tracks, build harmonic mixes and tune transitions in Spotify with Spicetify.",
+    "description": "Sort, smart-shuffle, deduplicate, and filter Spotify playlists without losing Date added, discover related tracks, build harmonic DJ mixes, and tune Mix transitions.",
     "preview": "assets/cover.png",
     "main": "wayfinder.js",
     "readme": "README.md",
+    "branch": "main",
     "authors": [
       {
         "name": "Emiliano Huerta",
@@ -12,16 +13,20 @@
       }
     ],
     "tags": [
-      "music discovery",
       "playlist",
+      "sort",
+      "shuffle",
+      "dedupe",
+      "duplicates",
       "filter",
-      "recommendations",
+      "genre",
+      "vibe",
+      "music discovery",
       "harmonic mixing",
       "dj",
       "camelot",
       "bpm",
-      "transitions",
-      "year"
+      "transitions"
     ]
   }
 ]
